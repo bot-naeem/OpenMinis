@@ -31,7 +31,11 @@ android {
     // Android 16 behavior changes; the Live Updates path is runtime-gated on
     // Build.VERSION.SDK_INT >= 36 (see DynamicIslandSupport / AgentForegroundService).
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
+    // Pinned to an NDK r28 already present on the build machine: 28.0.12433566
+    // is the same r28 line as 28.2.13676358 (same Clang 19, same ABI), so the
+    // native targets build identically without every machine having to
+    // download a separate 1GB+ NDK first.
+    ndkVersion = "28.0.12433566"
 
     defaultConfig {
         applicationId = "com.openminis.app"
