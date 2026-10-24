@@ -747,6 +747,11 @@ class VoiceActivityDetector(
     /**
      * [T-android-vad-manual-stop] 48 kHz → 16 kHz PCM16, mono.
      *
+     * Internal rather than private: the on-device engine's manual-stop path
+     * holds the same raw 48 kHz capture and has to hand the recogniser the
+     * same 16 kHz the segment path produces, or the two paths disagree about
+     * what the audio sounds like.
+     *
      * Plain 3:1 decimation with a 3-sample box average. The capture path
      * already low-passes nothing, so averaging the samples that are dropped is
      * what keeps aliasing out of the band the recogniser listens to; picking
@@ -755,7 +760,7 @@ class VoiceActivityDetector(
      * constants — [SAMPLE_RATE] is what we open AudioRecord with and
      * [WAV_SAMPLE_RATE] is what the library emits.
      */
-    private fun downsampleTo16k(pcm48: ByteArray): ByteArray {
+    internal fun downsampleTo16k(pcm48: ByteArray): ByteArray {
         val ratio = SAMPLE_RATE / WAV_SAMPLE_RATE // 3
         val inSamples = pcm48.size / 2
         val outSamples = inSamples / ratio

@@ -220,12 +220,19 @@ class SherpaOnnxSpeechRecognitionEngine(private val appContext: Context) : Speec
 
     override fun stop() {
         if (recording.compareAndSet(true, false)) {
+            val detector = vad
             vad?.stop()
             vad = null
             val pcm = synchronized(rawAudioBuffer) { rawAudioBuffer.toByteArray() }
             val listener = activeListener
-            if (pcm.size > SAMPLE_RATE * 0.3 * 2 && listener != null) {
-                handleSpokenPcm(pcm, listener)
+            // The raw buffer is the capture-rate audio (48 kHz); the recogniser
+            // works at 16 kHz. Feeding 48 kHz samples labelled as 16 kHz plays
+            // the audio back 3x fast, which is what the segment path avoids by
+            // going through the detector's own downsampling.
+            val minBytes = VoiceActivityDetector.SAMPLE_RATE * 0.3 * 2
+            if (pcm.size > minBytes && listener != null) {
+                val pcm16k = detector?.downsampleTo16k(pcm) ?: pcm
+                handleSpokenPcm(pcm16k, listener)
             } else {
                 listener?.onFinal("")
             }
