@@ -106,9 +106,16 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
                 AppLogger.info(TAG, "intervention overlay session already active: $sessionId")
             }
         }
+        // An already-attached overlay for the SAME session must not be reset on
+        // every show() call: the caller re-invokes show() whenever it pushes a
+        // new tool action, and resetting mode here used to tear the input
+        // panel / take-over state back to the RUNNING pill mid-gesture.
+        val isSameSession = currentSessionId == sessionId
         currentSessionId = sessionId
-        isPausedByUser = false
-        mode = Mode.RUNNING
+        if (!isSameSession) {
+            isPausedByUser = false
+            mode = Mode.RUNNING
+        }
 
         if (!AuroraGlowManager.hasOverlayPermission(context)) {
             AuroraGlowManager.tryAutoGrantOverlayWithRoot(context)
@@ -126,9 +133,19 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
         // when this was called in place.
         mainHandler.post {
             if (host?.isAttached == true) {
-                // Already up — just re-point it at the new session.
-                AppLogger.info(TAG, "intervention overlay already attached; retargeted to $sessionId")
-                return@post
+                if (!isSameSession) {
+                    // Session switch: drop the old surface so the new session
+                    // starts on a clean RUNNING bar (no stale input panel).
+                    AppLogger.info(TAG, "intervention overlay retargeted to $sessionId")
+                    host?.detach()
+                    host = null
+                } else {
+                    // Same session: keep the current mode (and any in-flight
+                    // input / take-over state) untouched. Only make sure the
+                    // window flags still match the non-INPUT modes.
+                    restoreNotFocusableIfLost()
+                    return@post
+                }
             }
 
             val h = ComposeOverlayHost(app, TAG)
@@ -146,8 +163,24 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
                         onSubmit = { text -> sendSteeringInstruction(app, text) },
                         onDrag = { dx, dy ->
                             h.updateLayout { p ->
-                                p.x = (p.x + dx).toInt()
-                                p.y = (p.y + dy).toInt()
+                                var newX = (p.x + dx).toInt()
+                                var newY = (p.y + dy).toInt()
+                                // Clamp so at least 30dp of the bar stays on
+                                // screen — FLAG_LAYOUT_NO_LIMITS otherwise lets
+                                // it be dragged fully off and become unreachable.
+                                val metrics = app.resources.displayMetrics
+                                val w = h.widthPx
+                                val barHeight = h.heightPx
+                                if (w > 0 && barHeight > 0) {
+                                    val minVisiblePx = (30 * metrics.density).toInt()
+                                    val maxX = (metrics.widthPixels + w) / 2 - minVisiblePx
+                                    val minY = minVisiblePx - barHeight
+                                    val maxY = metrics.heightPixels - minVisiblePx
+                                    newX = newX.coerceIn(-maxX, maxX)
+                                    newY = newY.coerceIn(minY, maxY)
+                                }
+                                p.x = newX
+                                p.y = newY
                             }
                         },
                     )
@@ -199,6 +232,26 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
             }
         }
         AppLogger.info(TAG, "intervention overlay detached")
+    }
+
+    /**
+     * Defensive recovery: outside INPUT mode the window must stay
+     * NOT_FOCUSABLE. If a previous INPUT panel left it focusable, outside
+     * touches would be swallowed by this overlay instead of reaching the
+     * agent's automation, so put the flags back and drop the IME.
+     */
+    private fun restoreNotFocusableIfLost() {
+        if (mode == Mode.INPUT) return
+        val h = host ?: return
+        h.updateLayout { p ->
+            if ((p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {
+                p.flags = p.flags or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            }
+        }
+        h.hideKeyboard()
     }
 
     // ── ShutterBlinkListener (Zero-Interference Screenshot) ─────────────────
@@ -257,7 +310,11 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
         mode = Mode.INPUT
         // The field needs focus, and focus needs a focusable window.
         h.updateLayout { p ->
-            p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            // FLAG_NOT_TOUCH_MODAL: while the panel is focusable, touches
+            // OUTSIDE it must pass through to the app underneath so the
+            // agent's automated taps are not swallowed by this window.
+            p.flags = (p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
@@ -268,7 +325,8 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
         mode = if (isPausedByUser) Mode.PAUSED else Mode.RUNNING
         h.hideKeyboard()
         h.updateLayout { p ->
-            p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            p.flags = (p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv()
         }
     }
 

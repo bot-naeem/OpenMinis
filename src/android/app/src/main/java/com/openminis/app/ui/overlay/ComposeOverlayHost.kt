@@ -54,6 +54,10 @@ class ComposeOverlayHost(
 
     val isAttached: Boolean get() = root != null
 
+    /** Current on-screen size, for keeping the bar reachable when dragged. */
+    val widthPx: Int get() = root?.width ?: 0
+    val heightPx: Int get() = root?.height ?: 0
+
     /**
      * Attach the overlay. [params] describes the window; [focusable] decides
      * whether it may take keyboard focus.
