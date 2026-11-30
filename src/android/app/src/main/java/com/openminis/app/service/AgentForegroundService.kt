@@ -417,6 +417,10 @@ class AgentForegroundService : Service() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         overlayController?.onConfigurationChanged()
+        // Aurora edge glow is also a WindowManager view that is not recreated on
+        // rotation; push it the same configuration-change signal to re-fit the
+        // new screen bounds (also covered by its own DisplayManager listener).
+        com.openminis.app.ui.aurora.AuroraGlowManager.onConfigurationChanged()
     }
 
     override fun onDestroy() {

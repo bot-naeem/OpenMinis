@@ -2,6 +2,7 @@ package com.openminis.app.ui.aurora
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -59,6 +60,13 @@ object AuroraGlowManager {
 
     @Volatile
     private var windowManager: WindowManager? = null
+
+    @Volatile
+    private var layoutParams: WindowManager.LayoutParams? = null
+
+    private var displayListener: DisplayManager.DisplayListener? = null
+
+    private var displayManager: DisplayManager? = null
 
     fun registerShutterListener(listener: ShutterBlinkListener) {
         if (!shutterListeners.contains(listener)) {
@@ -246,7 +254,9 @@ object AuroraGlowManager {
 
                     wm.addView(view, params)
                     glowView = view
+                    layoutParams = params
                     isAttached.set(true)
+                    registerDisplayListener(context)
                     AppLogger.info(TAG, "Aurora glow attached successfully")
                 } else {
                     glowView?.setState(state)
@@ -271,10 +281,78 @@ object AuroraGlowManager {
                 AppLogger.warning(TAG, "Error removing Aurora glow view: ${e.message}")
             } finally {
                 glowView = null
+                layoutParams = null
                 isAttached.set(false)
+                unregisterDisplayListener()
             }
         }
         return true
+    }
+
+    /**
+     * Re-layout the attached overlay window after a configuration change
+     * (orientation flip, display size change). The overlay is a WindowManager
+     * view — it is NOT recreated on rotation — so its fixed width/height must be
+     * re-measured and pushed again to keep covering the four screen edges.
+     * Idempotent: a no-op when the physical bounds did not change or nothing
+     * is attached. Safe to call from any thread.
+     */
+    fun onConfigurationChanged() {
+        mainHandler.post { refreshWindowBounds() }
+    }
+
+    /**
+     * Registers a display listener while the glow window is attached so the
+     * window follows physical screen dimension changes (e.g. portrait <-> landscape
+     * rotation) even when no component forwards configuration changes.
+     */
+    private fun registerDisplayListener(context: Context) {
+        if (displayListener != null) return
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                refreshWindowBounds()
+            }
+        }
+        displayManager = dm
+        displayListener = listener
+        dm.registerDisplayListener(listener, mainHandler)
+    }
+
+    private fun unregisterDisplayListener() {
+        val listener = displayListener ?: return
+        displayListener = null
+        val dm = displayManager
+        displayManager = null
+        try {
+            dm?.unregisterDisplayListener(listener)
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Re-measures the physical screen bounds and resizes the attached overlay
+     * window when the display changed since the last layout (rotation swaps
+     * width and height). Runs on the main thread.
+     */
+    private fun refreshWindowBounds() {
+        val view = glowView ?: return
+        val params = layoutParams ?: return
+        val wm = windowManager ?: return
+        if (!isAttached.get()) return
+
+        val (screenW, screenH) = getPhysicalScreenBounds(view.context)
+        if (screenW == params.width && screenH == params.height) return
+
+        try {
+            params.width = screenW
+            params.height = screenH
+            wm.updateViewLayout(view, params)
+            AppLogger.info(TAG, "Aurora glow bounds updated to ${params.width}x${params.height}")
+        } catch (e: Exception) {
+            AppLogger.warning(TAG, "Failed to update Aurora glow bounds: ${e.message}")
+        }
     }
 
     fun hasOverlayPermission(context: Context): Boolean {

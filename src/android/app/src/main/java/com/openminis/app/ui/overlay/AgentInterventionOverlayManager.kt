@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -69,8 +70,15 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
      * Show the floating intervention bar for the active [sessionId].
      */
     fun show(context: Context, sessionId: String) {
+        // Fix: an already-attached overlay for the SAME session must not be
+        // rebuilt on every touch action — updateUiState() would tear down the
+        // input panel / take-over state back to the RUNNING pill, and the
+        // removeAllViews in renderCurrentMode() swallows in-flight presses.
+        val isSameSession = currentSessionId == sessionId
         currentSessionId = sessionId
-        isPausedByUser = false
+        if (!isSameSession) {
+            isPausedByUser = false
+        }
 
         if (!AuroraGlowManager.hasOverlayPermission(context)) {
             AuroraGlowManager.tryAutoGrantOverlayWithRoot(context)
@@ -82,7 +90,17 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
 
         mainHandler.post {
             if (isAttached.get()) {
-                updateUiState(isPaused = false)
+                if (isSameSession) {
+                    // Same session: keep the current mode untouched, only
+                    // defensively restore NOT_FOCUSABLE if a previous INPUT
+                    // panel left the window focusable outside of INPUT mode.
+                    restoreNotFocusableIfLost(context)
+                } else {
+                    // Session switch: reset to the RUNNING bar and make sure
+                    // the window flags match it again.
+                    updateUiState(isPaused = false)
+                    restoreNotFocusableIfLost(context)
+                }
                 return@post
             }
 
@@ -96,6 +114,7 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
                 wm.addView(container, params)
                 overlayContainer = container
                 isAttached.set(true)
+                renderedMode = null
                 updateUiState(isPaused = false)
                 AppLogger.info(TAG, "Intervention overlay attached for session=$sessionId")
             } catch (t: Throwable) {
@@ -122,7 +141,35 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
                 overlayContainer = null
                 isAttached.set(false)
                 isPausedByUser = false
+                renderedMode = null
             }
+        }
+    }
+
+    /**
+     * Defensive recovery: if the overlay is not in INPUT mode but the window
+     * has lost FLAG_NOT_FOCUSABLE (e.g. a previous INPUT panel left it on),
+     * put the flags back and dismiss the IME so outside touches reach the
+     * agent's automation instead of being swallowed by this window.
+     */
+    private fun restoreNotFocusableIfLost(context: Context) {
+        if (currentMode == OverlayMode.INPUT) return
+        val container = overlayContainer ?: return
+        val wm = windowManager ?: return
+        val params = container.layoutParams as? WindowManager.LayoutParams ?: return
+        if ((params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) return
+
+        params.flags = params.flags or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        try {
+            wm.updateViewLayout(container, params)
+        } catch (_: Throwable) {}
+
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        container.windowToken?.let { token ->
+            imm?.hideSoftInputFromWindow(token, 0)
         }
     }
 
@@ -172,9 +219,17 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
 
     private var currentMode = OverlayMode.RUNNING
 
+    // Last mode actually rendered into the container. Rebuilding the view tree
+    // while a press is still in flight cancels that gesture (and removeAllViews
+    // can swallow the click), so skip re-renders that would produce identical UI.
+    @Volatile
+    private var renderedMode: OverlayMode? = null
+
     private fun renderCurrentMode(context: Context) {
         val container = overlayContainer ?: return
         val density = context.resources.displayMetrics.density
+
+        if (renderedMode == currentMode && container.childCount > 0) return
 
         container.removeAllViews()
 
@@ -490,6 +545,8 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
                 container.addView(inputRow)
             }
         }
+
+        renderedMode = currentMode
     }
 
     private fun createDragHandle(context: Context): View {
@@ -613,7 +670,11 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
         val params = container.layoutParams as? WindowManager.LayoutParams ?: return
 
         currentMode = OverlayMode.INPUT
-        params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        // FLAG_NOT_TOUCH_MODAL: while the input panel is focusable, touches
+        // OUTSIDE the panel must pass through to the app underneath so the
+        // agent's automated taps are not swallowed by this window.
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
@@ -701,6 +762,12 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
         var initialY = 0
         var isDragging = false
 
+        // Use the system touch slop instead of a bare 10px threshold: 10px is
+        // under a finger's jitter, so small presses were misread as drags.
+        val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
+        // Keep at least 30dp of the overlay on screen when clamping.
+        val minVisiblePx = (30 * view.context.resources.displayMetrics.density).toInt()
+
         view.setOnTouchListener { v, event ->
             val wm = windowManager ?: return@setOnTouchListener false
             val params = v.layoutParams as? WindowManager.LayoutParams ?: return@setOnTouchListener false
@@ -717,12 +784,26 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - startX
                     val dy = event.rawY - startY
-                    if (abs(dx) > 10 || abs(dy) > 10) {
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         isDragging = true
                     }
                     if (isDragging) {
-                        params.x = initialX + dx.toInt()
-                        params.y = initialY - dy.toInt()
+                        var newX = initialX + dx.toInt()
+                        var newY = initialY - dy.toInt()
+                        // Clamp against the physical screen so the capsule can
+                        // never be dragged fully off screen (the window uses
+                        // FLAG_LAYOUT_NO_LIMITS, which permits off-screen
+                        // positions).
+                        val metrics = v.context.resources.displayMetrics
+                        if (v.width > 0 && v.height > 0) {
+                            val maxX = (metrics.widthPixels + v.width) / 2 - minVisiblePx
+                            val minY = minVisiblePx - v.height
+                            val maxY = metrics.heightPixels - minVisiblePx
+                            newX = newX.coerceIn(-maxX, maxX)
+                            newY = newY.coerceIn(minY, maxY)
+                        }
+                        params.x = newX
+                        params.y = newY
                         try {
                             wm.updateViewLayout(v, params)
                         } catch (_: Throwable) {}
