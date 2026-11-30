@@ -1244,8 +1244,6 @@ class ChatViewModel(
      * The player is screen-scoped (ChatScreen owns it), so this is a signal
      * rather than a direct call — the ViewModel has no reference to it.
      */
-    private val _stopStaleReadAloud = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-    val stopStaleReadAloud: SharedFlow<Unit> = _stopStaleReadAloud.asSharedFlow()
 
     private val _availableGroups = MutableStateFlow<List<ModelGroup>>(emptyList())
     val availableGroups: StateFlow<List<ModelGroup>> = _availableGroups.asStateFlow()
@@ -10891,7 +10889,6 @@ class ChatViewModel(
         // previous reply. Scoped outside the turn loop so a tool-loop reply
         // that emits text across several turns doesn't re-fire it and cut off
         // its own speech mid-sentence.
-        var didStopStaleReadAloud = false
         // [T-p1-delegate-task] Helpers get a much tighter ceiling (design §4.3).
         val turnCap = helperConfig?.maxTurns ?: MAX_AGENT_TURNS
         // [T-agent-wrapup-turn] Once true the tool list is withdrawn for the
@@ -11543,17 +11540,6 @@ class ChatViewModel(
                         // [T-android-live-update-content] Visible text ends the
                         // thinking phase (deduped inside the tracker).
                         SessionActivityTracker.setThinking(false)
-                        // [T-android-readaloud-stop-stale] First actual text of
-                        // this reply — stop the previous reply's Read Aloud so
-                        // old and new audio don't overlap. Deferred to here
-                        // rather than fired from send() on purpose: while the
-                        // model is still thinking there is nothing to supersede
-                        // the old speech with, so it keeps playing until real
-                        // new text arrives.
-                        if (!didStopStaleReadAloud) {
-                            didStopStaleReadAloud = true
-                            _stopStaleReadAloud.tryEmit(Unit)
-                        }
                         // Mark thinking block as done when text starts flowing
                         val thinkIdx = allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
                         if (thinkIdx >= 0 && allToolBlocks[thinkIdx].toolStatus != ToolBlockStatus.SUCCESS) {
@@ -15600,7 +15586,6 @@ Execution environment & Android Host Privileged Operations:
   * Calendar Create (记日程): `android-calendar create --title "Title" --start "YYYY-MM-DDTHH:MM:SS" [--end "YYYY-MM-DDTHH:MM:SS"] [--location "Loc"]`
   * Calendar List (查日程): `android-calendar list --today` (or `--days 7`)
   * Clipboard (剪贴板): `android-clipboard get` (read) / `android-clipboard set "content"` (write)
-  * TTS (朗读): `android-speak speak "text to speak"`
   * Notification (系统通知): `android-notification post --title "Title" --body "Message"`
   * Weather (查天气): `android-weather current --lat 39.9 --lon 116.4` (or `android-weather report --lat L --lon N`)
 - For host Android operations, pass `as_root: true` to `bash` to execute as superuser (UID 0 / su) on the Android host. Use this for instant background operations without touching the screen:

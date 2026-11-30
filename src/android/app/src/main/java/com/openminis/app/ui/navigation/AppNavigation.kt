@@ -37,8 +37,6 @@ import com.openminis.app.ui.settings.AddAgentLoopModelsScreen
 import com.openminis.app.ui.settings.AddCustomModelScreen
 import com.openminis.app.ui.settings.BackgroundSettingsScreen
 import com.openminis.app.ui.settings.AddModelsToGroupScreen
-import com.openminis.app.ui.settings.OnDeviceSpeechSettingsScreen
-import com.openminis.app.ui.settings.ShadowVoiceDetailScreen
 import com.openminis.app.ui.settings.AddProviderScreen
 import com.openminis.app.ui.settings.ModelEntryDetailScreen
 import com.openminis.app.ui.settings.ModelGroupDetailScreen
@@ -312,7 +310,6 @@ fun AppNavigation(
             // (done up-front in startDestination block below so the seed
             // lands before ChatScreen's first compose).
             is DeepLinkAction.NewChat,
-            is DeepLinkAction.NewVoiceChat,
             is DeepLinkAction.NewCameraChat -> {
                 // Navigation handled by startDestination = chat/<__new__…>
                 // when the launch intent carries one of these actions.
@@ -486,12 +483,6 @@ fun AppNavigation(
     // its first LaunchedEffect tick. Mirrors the htmlShortcut path —
     // avoids a sessions-list flash and a duplicate back-stack entry.
     val quickActionStart: String? = when (initialDeepLink) {
-        is DeepLinkAction.NewVoiceChat -> {
-            DeepLinkCoordinator.setPendingChatAction(
-                DeepLinkCoordinator.ChatAction.START_VOICE,
-            )
-            Routes.chat("__new__${java.util.UUID.randomUUID()}")
-        }
         is DeepLinkAction.NewCameraChat -> {
             DeepLinkCoordinator.setPendingChatAction(
                 DeepLinkCoordinator.ChatAction.OPEN_CAMERA,
@@ -631,7 +622,6 @@ fun AppNavigation(
                 onAboutClick = { navController.safeNavigate(Routes.ABOUT) },
                 onMountedFoldersClick = { navController.safeNavigate(Routes.MOUNTED_FOLDERS) },
                 onSharedFoldersClick = { navController.safeNavigate(Routes.SHARED_FOLDERS) },
-                onOnDeviceSpeechClick = { navController.safeNavigate(Routes.ON_DEVICE_SPEECH) },
             )
         }
 
@@ -891,18 +881,6 @@ fun AppNavigation(
                 onVoiceServiceClick = { instanceId ->
                     navController.safeNavigate(Routes.shadowVoiceDetail(instanceId))
                 },
-            )
-        }
-
-        composable(
-            route = Routes.SHADOW_VOICE_DETAIL,
-            arguments = listOf(navArgument("instanceId") { type = NavType.StringType }),
-        ) { backStackEntry ->
-            val instanceId = backStackEntry.arguments?.getString("instanceId") ?: return@composable
-            ShadowVoiceDetailScreen(
-                instanceId = instanceId,
-                providerRepository = providerRepository,
-                onBack = { navController.safePopBackStack() },
             )
         }
 
@@ -1399,11 +1377,6 @@ fun AppNavigation(
             )
         }
 
-        composable(Routes.ON_DEVICE_SPEECH) {
-            OnDeviceSpeechSettingsScreen(
-                onBack = { navController.safePopBackStack() },
-            )
-        }
 
         composable(Routes.SHIZUKU) {
             ShizukuPermissionScreen(

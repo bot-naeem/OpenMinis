@@ -309,7 +309,6 @@ class GroupResolveCredentialFilterTest {
         val sites = mapOf(
             "ui/chat/ChatViewModel.kt" to "availableMemberEntries(group)",
             "agent/jobs/ModelTierResolver.kt" to "availableMemberEntries(",
-            "speech/correction/CorrectionStrategy.kt" to "availableMemberEntries(",
             "scheduled/ScheduledAgentRunner.kt" to "availableMemberEntries(",
         )
         for ((path, needle) in sites) {

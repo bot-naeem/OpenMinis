@@ -67,7 +67,6 @@ import com.openminis.app.data.model.ModelGroup
 import com.openminis.app.data.model.SystemVoiceEntries
 import com.openminis.app.data.model.SystemVoiceIds
 import com.openminis.app.data.repository.ProviderRepository
-import com.openminis.app.speech.VoiceOutputState
 import com.openminis.app.ui.theme.ChatColors
 
 /**
@@ -121,20 +120,6 @@ fun UnifiedModelPickerSheet(
     var quickTestEntry by remember { mutableStateOf<ModelEntry?>(null) }
     var searchText by remember { mutableStateOf("") }
     var groupExpanded by remember { mutableStateOf(false) }
-    // [T-android-system-voice-catalog] Device TTS voice rows (voice-output
-    // scenarios only) + the currently-picked voice for selection marks.
-    val pickerContext = androidx.compose.ui.platform.LocalContext.current
-    var systemVoices by remember {
-        mutableStateOf(emptyList<com.openminis.app.speech.SystemTtsVoiceCatalog.SystemVoice>())
-    }
-    val pickedSystemVoice by com.openminis.app.speech.VoiceOutputState
-        .systemVoiceName.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(modalityFilter) {
-        if (modalityFilter == PickerModalityFilter.AUDIO_OUTPUT) {
-            com.openminis.app.speech.VoiceOutputState.init(pickerContext)
-            systemVoices = com.openminis.app.speech.SystemTtsVoiceCatalog.voices(pickerContext)
-        }
-    }
     // Voice scenarios keep provider sections expanded (iOS d4e3798f
     // seedCollapse note: multi-voice vendors would fold all-but-one voice).
     var collapsedInstanceIds by remember { mutableStateOf(setOf<String>()) }
@@ -563,25 +548,16 @@ fun UnifiedModelPickerSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            // Auto row: clear any picked voice.
-                                            if (modalityFilter == PickerModalityFilter.AUDIO_OUTPUT) {
-                                                VoiceOutputState.setSystemVoice(null, null)
-                                            }
                                             select(entry.id)
                                         }
                                         .padding(horizontal = 16.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     // In effect from EITHER source, same rule as
-                                    // the group members above. The extra TTS
-                                    // clause stands: once a specific device
-                                    // voice is picked, the mark belongs to that
-                                    // voice's row, not to this "Auto" row.
+                                    // the group members above.
                                     val systemInEffect =
                                         (if (selectedId != null) selectedId == entry.id
-                                        else entry.id == activeGroupMemberId) &&
-                                            (modalityFilter != PickerModalityFilter.AUDIO_OUTPUT ||
-                                                pickedSystemVoice == null)
+                                        else entry.id == activeGroupMemberId)
                                     SelectionMark(selected = systemInEffect)
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -613,53 +589,6 @@ fun UnifiedModelPickerSheet(
                                         )
                                     }
                                 }
-                            }
-                            // [T-android-system-voice-catalog] Every device TTS
-                            // voice as its own selectable row — what makes the
-                            // iOS System section list "Tingting (Chinese)…,
-                            // Anna (German)…" individually. The voice choice is
-                            // a system-engine detail (VoiceOutputState pref),
-                            // layered under the entry-level selection: tapping a
-                            // voice both records it and selects the system
-                            // engine. Auto (the plain row above) clears it.
-                            if (modalityFilter == PickerModalityFilter.AUDIO_OUTPUT) {
-                                systemVoices
-                                    .filter { matches(it.label) }
-                                    .forEach { v ->
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(start = 52.dp, end = 16.dp),
-                                            thickness = 0.5.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                                        )
-                                        val sysId = systemEntries.firstOrNull()?.id
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    VoiceOutputState.setSystemVoice(v.name, v.label)
-                                                    select(sysId)
-                                                }
-                                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            SelectionMark(
-                                                selected = selectedId == sysId &&
-                                                    pickedSystemVoice == v.name,
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    v.label,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
-                                                Text(
-                                                    v.name,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
                             }
                             Spacer(Modifier.height(6.dp))
                         }

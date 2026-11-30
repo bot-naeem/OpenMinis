@@ -7,7 +7,6 @@
           downloaded APK. The user must additionally grant "install unknown
           apps" for this package the first time they upgrade. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- T-android-fgs-timeout-crash: switched from dataSync to mediaPlayback.
@@ -108,12 +107,9 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
-    <!-- Package visibility for speech recognition services + Custom Tabs
-         (Android 11+ scoped queries). -->
+    <!-- Package visibility for Custom Tabs + sharing (Android 11+ scoped
+         queries). -->
     <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
         <!-- T234: needed for androidx.browser CustomTabsClient.bindCustomTabsService
              to discover the user's Chrome (or any Custom Tabs provider) under
              Android 11+ package-visibility rules. Without this the bind silently
@@ -155,16 +151,6 @@
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="mailto" />
-        </intent>
-        <!-- [T-android-tts-engine-visibility] TTS engines. Under Android 11+
-             package visibility (targetSdk 35) a user-installed engine
-             (Sogou, iFlytek, RHVoice…) is INVISIBLE without this: getEngines()
-             returns [] and TextToSpeech cannot bind it, so android-speak and
-             read-aloud's system fallback go silent. Google TTS works without
-             it only because it is force-queryable on GMS devices, which is why
-             our own test phones never showed the bug (OPPO PEHM00 report). -->
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
 

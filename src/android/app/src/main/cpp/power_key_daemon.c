@@ -30,6 +30,17 @@
 #define WATCHDOG_TIMEOUT_MS 3000
 #define HEARTBEAT_INTERVAL_MS 1000
 
+// Worker exit code meaning "another instance already holds the EVIOCGRAB".
+// The supervisor treats it as contention and backs off instead of respawning
+// immediately, which is what turned a duplicate launch into a fork bomb.
+#define EXIT_GRAB_FAILED 42
+// Give up after this many consecutive contention failures. The app re-deploys
+// the daemon on demand, so a stale instance losing the race should exit
+// quietly rather than spin forever.
+#define GRAB_RETRY_MAX 5
+#define GRAB_BACKOFF_BASE_MS 1000
+#define GRAB_BACKOFF_MAX_MS 30000
+
 #define BITS_PER_LONG (sizeof(long) * 8)
 #define NBITS(x) ((((x) - 1) / BITS_PER_LONG) + 1)
 #define OFF(x) ((x) % BITS_PER_LONG)
@@ -182,7 +193,11 @@ static void worker_loop(int event_fd, int uinput_fd, int heartbeat_pipe_fd, int 
 
     if (ioctl(event_fd, EVIOCGRAB, 1) < 0) {
         LOGE("Failed to grab event device: %s", strerror(errno));
-        return;
+        // Tell the supervisor this is a CONTENTION failure, not a crash. It
+        // respawns us after a short backoff instead of hot-looping: another
+        // instance already holds the grab, and a 200ms respawn turned that
+        // into a fork bomb that spawned thousands of processes a second.
+        exit(EXIT_GRAB_FAILED);
     }
     LOGI("Successfully grabbed event device with EVIOCGRAB!");
 
@@ -281,6 +296,7 @@ int main(int argc, char **argv) {
     signal(SIGTERM, sig_handler);
 
     // Supervisor / Worker architecture
+    int grab_failures = 0;
     while (g_running) {
         int pipe_fds[2];
         if (pipe(pipe_fds) < 0) {
@@ -349,6 +365,29 @@ int main(int argc, char **argv) {
             waitpid(pid, &status, 0);
 
             if (!g_running) break;
+
+            // The worker could not take the EVIOCGRAB because a sibling
+            // instance already holds it. Respawning immediately used to spin a
+            // new worker every 200ms — thousands of processes a minute, each
+            // creating a uinput clone on the way to failing the grab. Back off
+            // exponentially and give up after a few attempts; the app can
+            // redeploy the daemon when it wants.
+            if (WIFEXITED(status) && WEXITSTATUS(status) == EXIT_GRAB_FAILED) {
+                grab_failures++;
+                if (grab_failures >= GRAB_RETRY_MAX) {
+                    LOGE("Power key is held by another instance; giving up after %d attempts",
+                         grab_failures);
+                    break;
+                }
+                int backoff = GRAB_BACKOFF_BASE_MS << (grab_failures - 1);
+                if (backoff > GRAB_BACKOFF_MAX_MS) backoff = GRAB_BACKOFF_MAX_MS;
+                LOGW("Power key grab failed; retrying in %dms (attempt %d/%d)",
+                     backoff, grab_failures, GRAB_RETRY_MAX);
+                usleep(backoff * 1000);
+                continue;
+            }
+
+            grab_failures = 0;
             usleep(200000); // 200ms rest before respawn
         }
     }

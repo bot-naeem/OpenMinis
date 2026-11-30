@@ -767,11 +767,8 @@ class MainActivity : ComponentActivity() {
             // DeepLinkCoordinator.pendingChatAction so ChatScreen auto-fires
             // the corresponding UI on first compose.
             is DeepLinkAction.NewChat,
-            is DeepLinkAction.NewVoiceChat,
             is DeepLinkAction.NewCameraChat -> {
                 when (action) {
-                    is DeepLinkAction.NewVoiceChat -> DeepLinkCoordinator
-                        .setPendingChatAction(DeepLinkCoordinator.ChatAction.START_VOICE)
                     is DeepLinkAction.NewCameraChat -> DeepLinkCoordinator
                         .setPendingChatAction(DeepLinkCoordinator.ChatAction.OPEN_CAMERA)
                     else -> {}

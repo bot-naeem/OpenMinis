@@ -1,64 +1,93 @@
 package com.openminis.app.ui.overlay
 
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
+import android.util.Log
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.openminis.app.debug.HeadlessChatRunner
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.service.SessionActivityTracker
 import com.openminis.app.ui.aurora.AuroraGlowManager
-import com.openminis.app.ui.aurora.AuroraState
 import com.openminis.app.ui.aurora.ShutterBlinkListener
-import com.openminis.app.voice.HeadlessVoiceInteractionManager
+import com.openminis.app.ui.aurora.AuroraState
+import com.openminis.app.ui.theme.MinisTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 /**
- * Floating intervention bar ("人在回路"悬浮控制组件) providing "接管任务" (Take Over)
- * and "追加指令" (Append Instruction) actions during agent automation.
+ * The floating intervention bar shown while the agent is driving the screen.
  *
- * Implements [ShutterBlinkListener] to seamlessly disappear during physical screen
- * capture so that the vision model perceives 100% clean, unblocked native screenshots.
+ * ## What changed, and why
+ *
+ * The first cut was assembled from raw `View`s: `LinearLayout`s nested four
+ * deep, every colour a hardcoded hex string, pills built from
+ * `GradientDrawable` with hand-tuned corner radii. It read as a debug HUD that
+ * nobody had looked at in a year — no hierarchy, no rhythm, and a palette that
+ * had drifted away from the app's own aurora colours.
+ *
+ * It is now Compose, on the same design vocabulary as the rest of the app:
+ * [GeekFrame] corner brackets, monospace, neon cyan, and a live status line
+ * that reflects what the agent is actually doing right now.
+ *
+ * The three actions are unchanged in meaning:
+ *
+ * - **接管** — the user grabs the screen; the agent's tool streams are
+ *   cancelled and the aurora drops to its paused amber.
+ * - **追加指令** — the user types a course correction into the running task.
+ * - **放弃** — the overlay goes away and the agent keeps its own state.
  */
 object AgentInterventionOverlayManager : ShutterBlinkListener {
 
     private const val TAG = "InterventionOverlay"
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val isAttached = AtomicBoolean(false)
-
-    @Volatile
-    private var overlayContainer: LinearLayout? = null
-    private var windowManager: WindowManager? = null
-
-    @Volatile
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var host: ComposeOverlayHost? = null
     private var currentSessionId: String? = null
-
     private var isPausedByUser = false
+    private val activeSessionIds = mutableSetOf<String>()
+
+    @Volatile
+    private var mode: Mode = Mode.RUNNING
+
+    private enum class Mode { RUNNING, PAUSED, INPUT }
 
     init {
         // Register for screenshot shutter sync
@@ -67,10 +96,19 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
 
     /**
      * Show the floating intervention bar for the active [sessionId].
+     * Reference-counted: multiple sessions can keep the overlay alive.
      */
     fun show(context: Context, sessionId: String) {
+        synchronized(activeSessionIds) {
+            if (activeSessionIds.add(sessionId)) {
+                AppLogger.info(TAG, "intervention overlay session acquired: $sessionId count=${activeSessionIds.size}")
+            } else {
+                AppLogger.info(TAG, "intervention overlay session already active: $sessionId")
+            }
+        }
         currentSessionId = sessionId
         isPausedByUser = false
+        mode = Mode.RUNNING
 
         if (!AuroraGlowManager.hasOverlayPermission(context)) {
             AuroraGlowManager.tryAutoGrantOverlayWithRoot(context)
@@ -80,27 +118,61 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
             return
         }
 
+        val app = context.applicationContext
+
+        // The screen tools run on the agent's worker thread, but a window and
+        // its lifecycle owner belong to the main thread — LifecycleRegistry
+        // refuses addObserver anywhere else, and the attach failed outright
+        // when this was called in place.
         mainHandler.post {
-            if (isAttached.get()) {
-                updateUiState(isPaused = false)
+            if (host?.isAttached == true) {
+                // Already up — just re-point it at the new session.
+                AppLogger.info(TAG, "intervention overlay already attached; retargeted to $sessionId")
                 return@post
             }
 
-            try {
-                val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
-                windowManager = wm
-
-                val container = createOverlayView(context)
-                val params = createLayoutParams(context)
-
-                wm.addView(container, params)
-                overlayContainer = container
-                isAttached.set(true)
-                updateUiState(isPaused = false)
-                AppLogger.info(TAG, "Intervention overlay attached for session=$sessionId")
-            } catch (t: Throwable) {
-                AppLogger.warning(TAG, "Failed to attach intervention overlay: ${t.message}")
+            val h = ComposeOverlayHost(app, TAG)
+            val params = ComposeOverlayHost.defaultParams(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                y = (56 * app.resources.displayMetrics.density).toInt()
             }
+
+            val attached = h.attach(params, focusable = false) {
+                MinisTheme {
+                    InterventionContent(
+                        onTakeOver = { handleTakeOver(app) },
+                        onResume = { handleResume(app) },
+                        onAppend = { switchToInputMode(app, h) },
+                        onAbandon = { hide() },
+                        onSubmit = { text -> sendSteeringInstruction(app, text) },
+                        onDrag = { dx, dy ->
+                            h.updateLayout { p ->
+                                p.x = (p.x + dx).toInt()
+                                p.y = (p.y + dy).toInt()
+                            }
+                        },
+                    )
+                }
+            }
+            if (!attached) return@post
+            host = h
+            AppLogger.info(TAG, "intervention overlay attached for session=$sessionId")
+        }
+    }
+
+    /**
+     * Release one session's hold on the overlay. The overlay is detached only when
+     * the last active session is released.
+     */
+    fun release(sessionId: String) {
+        var shouldDetach = false
+        synchronized(activeSessionIds) {
+            if (activeSessionIds.remove(sessionId)) {
+                AppLogger.info(TAG, "intervention overlay session released: $sessionId count=${activeSessionIds.size}")
+            }
+            shouldDetach = activeSessionIds.isEmpty()
+        }
+        if (shouldDetach) {
+            hideInternal()
         }
     }
 
@@ -108,642 +180,44 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
      * Hide and dismiss the intervention overlay.
      */
     fun hide() {
+        synchronized(activeSessionIds) {
+            activeSessionIds.clear()
+        }
+        hideInternal()
+    }
+
+    private fun hideInternal() {
+        val h = host
+        host = null
+        mode = Mode.RUNNING
+        isPausedByUser = false
         mainHandler.post {
             try {
-                val container = overlayContainer
-                val wm = windowManager
-                if (container != null && wm != null && isAttached.get()) {
-                    wm.removeView(container)
-                    AppLogger.info(TAG, "Intervention overlay detached")
-                }
+                h?.detach()
             } catch (t: Throwable) {
                 AppLogger.warning(TAG, "Failed to remove overlay: ${t.message}")
-            } finally {
-                overlayContainer = null
-                isAttached.set(false)
-                isPausedByUser = false
             }
         }
+        AppLogger.info(TAG, "intervention overlay detached")
     }
 
     // ── ShutterBlinkListener (Zero-Interference Screenshot) ─────────────────
 
     override fun onShutterHide() {
-        // Must be fast and synchronous on main thread
-        overlayContainer?.let { view ->
-            view.alpha = 0f
-            view.visibility = View.INVISIBLE
-        }
+        host?.setAlpha(0f)
+        host?.setVisible(false)
     }
 
     override fun onShutterRestore() {
-        overlayContainer?.let { view ->
-            view.alpha = 1f
-            view.visibility = View.VISIBLE
-        }
+        host?.setAlpha(1f)
+        host?.setVisible(true)
     }
 
-    // ── UI Construction & Layout ───────────────────────────────────────────
-
-    private fun createOverlayView(context: Context): LinearLayout {
-        val density = context.resources.displayMetrics.density
-
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(
-                (14 * density).toInt(),
-                (7 * density).toInt(),
-                (14 * density).toInt(),
-                (9 * density).toInt()
-            )
-            elevation = 10 * density
-        }
-
-        setupDraggable(container)
-        return container
-    }
-
-    private enum class OverlayMode {
-        RUNNING,
-        PAUSED,
-        INPUT
-    }
-
-    private var currentMode = OverlayMode.RUNNING
-
-    private fun renderCurrentMode(context: Context) {
-        val container = overlayContainer ?: return
-        val density = context.resources.displayMetrics.density
-
-        container.removeAllViews()
-
-        // Dynamic frosted glass border & background
-        val (bgHex, strokeHex, strokeWidthDp) = when (currentMode) {
-            OverlayMode.RUNNING -> Triple("#F00C0F17", "#4400F5D4", 1.2f)
-            OverlayMode.PAUSED -> Triple("#F2120F16", "#80FFB703", 1.5f)
-            OverlayMode.INPUT -> Triple("#F50D111A", "#8000F5D4", 1.5f)
-        }
-
-        container.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 24 * density
-            setColor(Color.parseColor(bgHex))
-            setStroke((strokeWidthDp * density).toInt(), Color.parseColor(strokeHex))
-        }
-
-        when (currentMode) {
-            OverlayMode.RUNNING -> {
-                // Top drag handle
-                container.addView(createDragHandle(context))
-
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-
-                // Breathing cyan status dot
-                row.addView(createStatusDot(context, "#00F5D4"))
-
-                // Take Over button (Ruby Sunset glow)
-                val btnTakeOver = createPillButton(
-                    context = context,
-                    iconText = "✋",
-                    labelText = "接管任务",
-                    strokeHex = "#80FF453A",
-                    bgStartHex = "#33FF453A",
-                    bgEndHex = "#44FF3B30",
-                    textColorHex = "#FFF5F5"
-                ) {
-                    handleTakeOver(context)
-                }
-                row.addView(btnTakeOver)
-
-                // High-tech divider
-                val divider = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        (1 * density).toInt(),
-                        (18 * density).toInt()
-                    ).apply {
-                        marginStart = (8 * density).toInt()
-                        marginEnd = (8 * density).toInt()
-                    }
-                    setBackgroundColor(Color.parseColor("#26FFFFFF"))
-                }
-                row.addView(divider)
-
-                // Append Instruction button (Cyberpunk Cyan glow)
-                val btnAppend = createPillButton(
-                    context = context,
-                    iconText = "💬",
-                    labelText = "追加指令",
-                    strokeHex = "#8000F5D4",
-                    bgStartHex = "#2600F5D4",
-                    bgEndHex = "#3300B4D8",
-                    textColorHex = "#E6FFFF"
-                ) {
-                    switchToInputMode(context)
-                }
-                row.addView(btnAppend)
-
-                container.addView(row)
-            }
-            OverlayMode.PAUSED -> {
-                // Top drag handle
-                container.addView(createDragHandle(context))
-
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-
-                // Paused status badge
-                val badge = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(
-                        (8 * density).toInt(),
-                        (4 * density).toInt(),
-                        (10 * density).toInt(),
-                        (4 * density).toInt()
-                    )
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = 14 * density
-                        setColor(Color.parseColor("#26FFB703"))
-                        setStroke((1 * density).toInt(), Color.parseColor("#66FFB703"))
-                    }
-                    addView(createStatusDot(context, "#FFB703"))
-                    val t = TextView(context).apply {
-                        text = "手动接管中"
-                        setTextColor(Color.parseColor("#FFD000"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    }
-                    addView(t)
-                }
-                row.addView(badge)
-
-                val s1 = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams((8 * density).toInt(), 1)
-                }
-                row.addView(s1)
-
-                // Resume button (Emerald neon glow)
-                val btnResume = createPillButton(
-                    context = context,
-                    iconText = "▶",
-                    labelText = "继续让 Minis 执行",
-                    strokeHex = "#B306D6A0",
-                    bgStartHex = "#4006D6A0",
-                    bgEndHex = "#6605B888",
-                    textColorHex = "#FFFFFF"
-                ) {
-                    handleResume(context)
-                }
-                row.addView(btnResume)
-
-                val s2 = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams((6 * density).toInt(), 1)
-                }
-                row.addView(s2)
-
-                // Cancel button
-                val btnCancel = createPillButton(
-                    context = context,
-                    iconText = "✕",
-                    labelText = "放弃",
-                    strokeHex = "#33FFFFFF",
-                    bgStartHex = "#1F2430",
-                    bgEndHex = "#1F2430",
-                    textColorHex = "#94A3B8"
-                ) {
-                    hide()
-                }
-                row.addView(btnCancel)
-
-                container.addView(row)
-            }
-            OverlayMode.INPUT -> {
-                // Header bar
-                val headerRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        bottomMargin = (8 * density).toInt()
-                    }
-
-                    val titleText = TextView(context).apply {
-                        text = "💬 追加指令给智能体"
-                        setTextColor(Color.parseColor("#94A3B8"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                    addView(titleText)
-
-                    // Close circle button
-                    val closeBtn = TextView(context).apply {
-                        text = "✕"
-                        setTextColor(Color.parseColor("#CBD5E1"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        gravity = Gravity.CENTER
-                        layoutParams = LinearLayout.LayoutParams(
-                            (22 * density).toInt(),
-                            (22 * density).toInt()
-                        )
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(Color.parseColor("#26FFFFFF"))
-                        }
-                        setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            switchBackFromInput(context)
-                        }
-                    }
-                    addView(closeBtn)
-                }
-                container.addView(headerRow)
-
-                // Input + actions row
-                val inputRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
-                }
-
-                // Styled EditText
-                val editText = EditText(context).apply {
-                    tag = "append_input_edit_text"
-                    hint = "想让 Minis 做什么？(如: 点跳过/输入密码)"
-                    setHintTextColor(Color.parseColor("#64748B"))
-                    setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = 16 * density
-                        setColor(Color.parseColor("#181B26"))
-                        setStroke((1 * density).toInt(), Color.parseColor("#4400F5D4"))
-                    }
-                    setPadding(
-                        (12 * density).toInt(),
-                        (8 * density).toInt(),
-                        (12 * density).toInt(),
-                        (8 * density).toInt()
-                    )
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        minWidth = (200 * density).toInt()
-                    }
-                    isSingleLine = true
-                    imeOptions = EditorInfo.IME_ACTION_SEND
-                    setOnEditorActionListener { _, actionId, _ ->
-                        if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
-                            val content = text?.toString()?.trim().orEmpty()
-                            if (content.isNotEmpty()) {
-                                sendSteeringInstruction(context, content)
-                            }
-                            true
-                        } else false
-                    }
-                }
-                inputRow.addView(editText)
-
-                val s1 = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams((6 * density).toInt(), 1)
-                }
-                inputRow.addView(s1)
-
-                // Voice dictation button (Violet circle)
-                val btnVoice = TextView(context).apply {
-                    text = "🎙️"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(
-                        (34 * density).toInt(),
-                        (34 * density).toInt()
-                    )
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(Color.parseColor("#26A06CD5"))
-                        setStroke((1 * density).toInt(), Color.parseColor("#80A06CD5"))
-                    }
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        val sId = currentSessionId
-                        switchBackFromInput(context)
-                        if (sId != null) {
-                            HeadlessVoiceInteractionManager.start(context, targetSessionId = sId, isSteering = true)
-                        }
-                    }
-                }
-                inputRow.addView(btnVoice)
-
-                val s2 = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams((6 * density).toInt(), 1)
-                }
-                inputRow.addView(s2)
-
-                // Send button (Cyan solid pill)
-                val btnSend = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER
-                    isClickable = true
-                    isFocusable = true
-                    setPadding(
-                        (12 * density).toInt(),
-                        (8 * density).toInt(),
-                        (14 * density).toInt(),
-                        (8 * density).toInt()
-                    )
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = 16 * density
-                        colors = intArrayOf(Color.parseColor("#00F5D4"), Color.parseColor("#00BBF9"))
-                        gradientType = GradientDrawable.LINEAR_GRADIENT
-                        orientation = GradientDrawable.Orientation.LEFT_RIGHT
-                    }
-                    val tv = TextView(context).apply {
-                        text = "发送 ➔"
-                        setTextColor(Color.parseColor("#0A0E17"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    }
-                    addView(tv)
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        val content = editText.text?.toString()?.trim().orEmpty()
-                        if (content.isNotEmpty()) {
-                            sendSteeringInstruction(context, content)
-                        } else {
-                            Toast.makeText(context, "请输入指令内容", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-                inputRow.addView(btnSend)
-
-                container.addView(inputRow)
-            }
-        }
-    }
-
-    private fun createDragHandle(context: Context): View {
-        val density = context.resources.displayMetrics.density
-        return View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                (32 * density).toInt(),
-                (3.5 * density).toInt()
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (6 * density).toInt()
-            }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 2 * density
-                setColor(Color.parseColor("#33FFFFFF"))
-            }
-        }
-    }
-
-    private fun createStatusDot(context: Context, colorHex: String): View {
-        val density = context.resources.displayMetrics.density
-        return View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                (7 * density).toInt(),
-                (7 * density).toInt()
-            ).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                marginEnd = (6 * density).toInt()
-            }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor(colorHex))
-            }
-        }
-    }
-
-    private fun createPillButton(
-        context: Context,
-        iconText: String?,
-        labelText: String,
-        strokeHex: String,
-        bgStartHex: String,
-        bgEndHex: String,
-        textColorHex: String = "#FFFFFF",
-        onClick: () -> Unit
-    ): LinearLayout {
-        val density = context.resources.displayMetrics.density
-
-        val normalBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 18 * density
-            colors = intArrayOf(Color.parseColor(bgStartHex), Color.parseColor(bgEndHex))
-            gradientType = GradientDrawable.LINEAR_GRADIENT
-            orientation = GradientDrawable.Orientation.LEFT_RIGHT
-            setStroke((1.2 * density).toInt(), Color.parseColor(strokeHex))
-        }
-
-        val mask = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 18 * density
-            setColor(Color.WHITE)
-        }
-
-        val rippleBg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            RippleDrawable(ColorStateList.valueOf(Color.parseColor("#33FFFFFF")), normalBg, mask)
-        } else {
-            normalBg
-        }
-
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            background = rippleBg
-            setPadding(
-                (12 * density).toInt(),
-                (7 * density).toInt(),
-                (14 * density).toInt(),
-                (7 * density).toInt()
-            )
-
-            if (!iconText.isNullOrEmpty()) {
-                val iconView = TextView(context).apply {
-                    text = iconText
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    setPadding(0, 0, (4 * density).toInt(), 0)
-                }
-                addView(iconView)
-            }
-
-            val textView = TextView(context).apply {
-                text = labelText
-                setTextColor(Color.parseColor(textColorHex))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            }
-            addView(textView)
-
-            setOnClickListener {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                } else {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                }
-                onClick()
-            }
-        }
-    }
-
-    private fun updateUiState(isPaused: Boolean) {
-        val container = overlayContainer ?: return
-        currentMode = if (isPaused) OverlayMode.PAUSED else OverlayMode.RUNNING
-        renderCurrentMode(container.context)
-    }
-
-    private fun switchToInputMode(context: Context) {
-        val container = overlayContainer ?: return
-        val wm = windowManager ?: return
-        val params = container.layoutParams as? WindowManager.LayoutParams ?: return
-
-        currentMode = OverlayMode.INPUT
-        params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-        try {
-            wm.updateViewLayout(container, params)
-        } catch (_: Throwable) {}
-
-        renderCurrentMode(context)
-
-        val et = container.findViewWithTag<EditText>("append_input_edit_text")
-        et?.requestFocus()
-        mainHandler.postDelayed({
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
-        }, 150)
-    }
-
-    private fun switchBackFromInput(context: Context) {
-        val container = overlayContainer ?: return
-        val wm = windowManager ?: return
-        val params = container.layoutParams as? WindowManager.LayoutParams ?: return
-
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(container.windowToken, 0)
-
-        currentMode = if (isPausedByUser) OverlayMode.PAUSED else OverlayMode.RUNNING
-        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        try {
-            wm.updateViewLayout(container, params)
-        } catch (_: Throwable) {}
-
-        renderCurrentMode(context)
-    }
-
-    private fun sendSteeringInstruction(context: Context, text: String) {
-        val sId = currentSessionId ?: return
-        switchBackFromInput(context)
-        Toast.makeText(context, "已追加指令: $text", Toast.LENGTH_SHORT).show()
-
-        scope.launch(Dispatchers.IO) {
-            try {
-                HeadlessChatRunner.prompt(
-                    context = context,
-                    sessionId = sId,
-                    text = "【用户追加指令】: $text",
-                    wait = false,
-                    timeoutMs = 60_000L,
-                )
-            } catch (t: Throwable) {
-                AppLogger.warning(TAG, "Failed to send steering instruction: ${t.message}")
-            }
-        }
-        AuroraGlowManager.setState(AuroraState.EXECUTING)
-    }
-
-    private fun createLayoutParams(context: Context): WindowManager.LayoutParams {
-        val density = context.resources.displayMetrics.density
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (48 * density).toInt() // Positioned neatly above system gesture bar
-        }
-    }
-
-    private fun setupDraggable(view: View) {
-        var startX = 0f
-        var startY = 0f
-        var initialX = 0
-        var initialY = 0
-        var isDragging = false
-
-        view.setOnTouchListener { v, event ->
-            val wm = windowManager ?: return@setOnTouchListener false
-            val params = v.layoutParams as? WindowManager.LayoutParams ?: return@setOnTouchListener false
-
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = event.rawX
-                    startY = event.rawY
-                    initialX = params.x
-                    initialY = params.y
-                    isDragging = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - startX
-                    val dy = event.rawY - startY
-                    if (abs(dx) > 10 || abs(dy) > 10) {
-                        isDragging = true
-                    }
-                    if (isDragging) {
-                        params.x = initialX + dx.toInt()
-                        params.y = initialY - dy.toInt()
-                        try {
-                            wm.updateViewLayout(v, params)
-                        } catch (_: Throwable) {}
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
-                        v.performClick()
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-    }
-
-    // ── Interaction Handlers ───────────────────────────────────────────────
+    // ── Actions ────────────────────────────────────────────────────────────
 
     private fun handleTakeOver(context: Context) {
         isPausedByUser = true
+        mode = Mode.PAUSED
         AppLogger.info(TAG, "User triggered TAKE OVER. Halting active agent loop...")
 
         // 1. Halt tool execution
@@ -751,19 +225,16 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
 
         // 2. Set Aurora to calm amber PAUSED state
         AuroraGlowManager.setState(AuroraState.PAUSED)
-
-        // 3. Update overlay UI to Option A (show Resume button)
-        updateUiState(isPaused = true)
     }
 
     private fun handleResume(context: Context) {
         isPausedByUser = false
+        mode = Mode.RUNNING
         val sId = currentSessionId ?: return
         AppLogger.info(TAG, "User tapped RESUME task for session=$sId")
 
         // Switch Aurora back to EXECUTING
         AuroraGlowManager.setState(AuroraState.EXECUTING)
-        updateUiState(isPaused = false)
 
         // Send resume steering prompt to the agent
         scope.launch(Dispatchers.IO) {
@@ -782,12 +253,217 @@ object AgentInterventionOverlayManager : ShutterBlinkListener {
         }
     }
 
-    private fun handleAppendInstruction(context: Context) {
-        val sId = currentSessionId ?: return
-        AppLogger.info(TAG, "User tapped APPEND INSTRUCTION for session=$sId")
+    private fun switchToInputMode(context: Context, h: ComposeOverlayHost) {
+        mode = Mode.INPUT
+        // The field needs focus, and focus needs a focusable window.
+        h.updateLayout { p ->
+            p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+        h.showKeyboard()
+    }
 
-        // Trigger headless voice prompt to collect user instruction
-        HeadlessVoiceInteractionManager.start(context, targetSessionId = sId, isSteering = true)
+    private fun switchBackFromInput(h: ComposeOverlayHost) {
+        mode = if (isPausedByUser) Mode.PAUSED else Mode.RUNNING
+        h.hideKeyboard()
+        h.updateLayout { p ->
+            p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+    }
+
+    private fun sendSteeringInstruction(context: Context, text: String) {
+        val sId = currentSessionId ?: return
+        host?.let { switchBackFromInput(it) }
+        Toast.makeText(context, "已追加指令: $text", Toast.LENGTH_SHORT).show()
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                HeadlessChatRunner.prompt(
+                    context = context,
+                    sessionId = sId,
+                    text = "【用户追加指令】: $text",
+                    wait = false,
+                    timeoutMs = 60_000L,
+                )
+            } catch (t: Throwable) {
+                AppLogger.warning(TAG, "Failed to send steering instruction: ${t.message}")
+            }
+        }
+        AuroraGlowManager.setState(AuroraState.EXECUTING)
     }
 }
 
+/**
+ * The intervention surface itself.
+ *
+ * Three layouts share one frame — the bar is short in RUNNING and PAUSED, and
+ * grows a text field in INPUT — so the transition between them does not read
+ * as three different widgets.
+ */
+@Composable
+private fun InterventionContent(
+    onTakeOver: () -> Unit,
+    onResume: () -> Unit,
+    onAppend: () -> Unit,
+    onAbandon: () -> Unit,
+    onSubmit: (String) -> Unit,
+    onDrag: (Float, Float) -> Unit,
+) {
+    val context = LocalContext.current
+    var inputText by remember { mutableStateOf("") }
+    var inputMode by remember { mutableStateOf(false) }
+    var paused by remember { mutableStateOf(false) }
+
+    // Live agent status — the reason the bar exists at all.
+    val toolRunning by SessionActivityTracker.isToolRunning.collectAsState()
+    val thinking by SessionActivityTracker.isThinking.collectAsState()
+    val toolTitle by SessionActivityTracker.currentToolTitle.collectAsState()
+
+    val statusText = when {
+        paused -> "PAUSED"
+        thinking -> "THINKING"
+        toolRunning -> "RUNNING"
+        else -> "IDLE"
+    }
+    val statusColor = when {
+        paused -> Geek.Amber
+        thinking -> Geek.Violet
+        toolRunning -> Geek.Cyan
+        else -> Geek.TextFaint
+    }
+    val headline = when {
+        paused -> "手动接管中"
+        thinking -> "思考中"
+        toolRunning -> toolTitle?.takeIf { it.isNotBlank() } ?: "正在执行任务"
+        else -> "Minis 就绪"
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Geek.Bg)
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(listOf(statusColor.copy(alpha = 0.55f), Geek.Border)),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .pointerInput(Unit) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    onDrag(drag.x, drag.y)
+                }
+            }
+    ) {
+        GeekScanlines(Modifier.matchParentSize())
+        GeekAuroraBloom(
+            Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .height(90.dp),
+            color = statusColor,
+            strength = 0.14f,
+        )
+
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+
+            // ── Status row ───────────────────────────────────────────────
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (paused) "⏸" else "◈",
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = statusColor,
+                    ),
+                )
+                GeekGap(8)
+                Text(
+                    headline,
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Geek.Text,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(8.dp))
+                GeekStatusDot(statusColor, size = 6)
+                GeekGap(6)
+                Text(
+                    statusText,
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp,
+                        color = statusColor,
+                    ),
+                )
+            }
+
+            // ── Action row / input row ──────────────────────────────────
+            if (inputMode) {
+                GeekVGap(10)
+                GeekRule(Geek.Border)
+                GeekVGap(10)
+                GeekPrompt(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = "追加指令，回车下发…",
+                    modifier = Modifier.fillMaxWidth(),
+                    onSubmit = {
+                        val t = inputText.trim()
+                        if (t.isNotEmpty()) {
+                            onSubmit(t)
+                            inputText = ""
+                            inputMode = false
+                        }
+                    },
+                )
+                GeekVGap(8)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GeekChip("⏎ 下发", accent = Geek.Cyan) {
+                        val t = inputText.trim()
+                        if (t.isNotEmpty()) {
+                            onSubmit(t)
+                            inputText = ""
+                            inputMode = false
+                        }
+                    }
+                    GeekChip("✕ 返回", accent = Geek.TextDim) {
+                        inputMode = false
+                    }
+                }
+            } else {
+                GeekVGap(8)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (paused) {
+                        GeekChip("▶ 继续执行", accent = Geek.Cyan, onClick = {
+                            paused = false
+                            onResume()
+                        })
+                        GeekChip("✕ 放弃", accent = Geek.TextDim, onClick = onAbandon)
+                    } else {
+                        GeekChip("⏸ 接管任务", accent = Geek.Danger, onClick = {
+                            paused = true
+                            onTakeOver()
+                        })
+                        GeekChip("⌁ 追加指令", accent = Geek.Blue, onClick = {
+                            inputMode = true
+                            onAppend()
+                        })
+                    }
+                }
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.sandbox.RootAccess
-import com.openminis.app.voice.HeadlessVoiceInteractionManager
+import com.openminis.app.ui.overlay.CommandPaletteOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +31,15 @@ object PowerKeyDaemonManager {
     private const val TAG = "PowerKeyDaemon"
     private const val SOCKET_NAME = "minis_power_ipc"
     private const val DAEMON_BIN_NAME = "minis_power_daemon"
+
+    /**
+     * The daemon's `comm` as the kernel stores it.
+     *
+     * `comm` is capped at 15 characters (TASK_COMM_LEN), so a 18-character
+     * binary name is visible to every process-matching tool as
+     * "minis_power_dae". Matching has to use that form.
+     */
+    private val DAEMON_COMM = DAEMON_BIN_NAME.take(15)
     private const val TARGET_TMP_BIN = "/data/local/tmp/minis_power_daemon"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -99,7 +108,28 @@ object PowerKeyDaemonManager {
         // Terminate native daemon via root
         scope.launch {
             if (RootAccess.isRootGranted()) {
-                val killCmd = "pkill -9 \"$DAEMON_BIN_NAME\" 2>/dev/null || true"
+                // Matching the daemon has two traps, and both of them cost us
+                // the daemon entirely.
+                //
+                // -x (exact) is required, and the name must be the 15-char
+                // comm the kernel stores. The full binary name is 18 chars,
+                // so it is truncated to "minis_power_dae"; pkill without -x
+                // matches that comm and never the long name. Every launch
+                // therefore added another supervisor, and the losers spun a
+                // worker every 200ms trying to grab a device they could not
+                // have — a fork bomb, not a daemon.
+                //
+                // -f must NOT be used. It matches the full command line, and
+                // this very script's command line contains the daemon's path
+                // (it launches it two lines down), so pkill kills the shell
+                // that is running the script before the daemon is ever
+                // started. The bracketed-pattern trick does not help either:
+                // it only protects the pattern text, not the other literal
+                // occurrences of the name in the same command line.
+                //
+                // -x matches comm only, and this shell's comm is "su", so it
+                // cannot match itself.
+                val killCmd = "pkill -9 -x \"$DAEMON_COMM\" 2>/dev/null || true"
                 RootAccess.runSu(killCmd)
             }
         }
@@ -169,9 +199,13 @@ object PowerKeyDaemonManager {
         // 2. Wake up screen if off
         wakeScreenIfNecessary(context)
 
-        // 3. Initiate headless voice interaction on main thread
+        // 3. Open the command palette on the main thread.
+        //
+        // This used to start a headless VOICE session. Voice is gone; the power
+        // key is now a shortcut for the typing surface, so the long press
+        // opens the command palette and the user types the instruction.
         scope.launch(Dispatchers.Main) {
-            HeadlessVoiceInteractionManager.start(context)
+            CommandPaletteOverlay.show(context)
         }
     }
 
@@ -241,7 +275,7 @@ object PowerKeyDaemonManager {
             [ -f "$sourcePath" ] && cp -f "$sourcePath" "$TARGET_TMP_BIN" || true
             chmod 755 "$TARGET_TMP_BIN"
             chcon u:object_r:system_file:s0 "$TARGET_TMP_BIN" 2>/dev/null || true
-            pkill -9 "$DAEMON_BIN_NAME" 2>/dev/null || true
+            pkill -9 -x "$DAEMON_COMM" 2>/dev/null || true
             "$TARGET_TMP_BIN" "$longPressMs" </dev/null >/dev/null 2>&1 &
             sleep 0.4
             pidof "$DAEMON_BIN_NAME"

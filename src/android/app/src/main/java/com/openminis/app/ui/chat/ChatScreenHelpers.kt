@@ -379,9 +379,4 @@ internal fun captureSelectionReplacement(
     // information, so there is nothing to learn from it.
     if (inserted.isBlank() || inserted == replaced) return
 
-    com.openminis.app.speech.correction.VoiceCorrection.captureTextInputEdit(
-        context = context,
-        before = replaced,
-        after = inserted,
-    )
 }

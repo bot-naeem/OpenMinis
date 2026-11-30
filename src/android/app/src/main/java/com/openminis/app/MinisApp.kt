@@ -51,8 +51,6 @@ import com.openminis.app.sandbox.offload.NotificationOffloadHandler
 import com.openminis.app.sandbox.offload.OpenOffloadHandler
 import com.openminis.app.sandbox.offload.PhotosOffloadHandler
 import com.openminis.app.sandbox.offload.PlayerOffloadHandler
-import com.openminis.app.sandbox.offload.SpeakOffloadHandler
-import com.openminis.app.sandbox.offload.SpeechOffloadHandler
 import com.openminis.app.sandbox.offload.WeatherOffloadHandler
 import com.openminis.app.service.SessionActivityTracker
 import com.openminis.app.ui.MinisImageFetcher
@@ -683,8 +681,6 @@ class MinisApp : Application(), ImageLoaderFactory {
         NativeOffloadServer.register("android-open", OpenOffloadHandler(this))
         NativeOffloadServer.register("android-photos", PhotosOffloadHandler(this))
         NativeOffloadServer.register("android-player", PlayerOffloadHandler())
-        NativeOffloadServer.register("android-speak", SpeakOffloadHandler(this))
-        NativeOffloadServer.register("android-speech", SpeechOffloadHandler(this))
         NativeOffloadServer.register("android-weather", WeatherOffloadHandler(this))
         // T323: UI-layer automation backed by MinisAccessibilityService.
         NativeOffloadServer.register("android-a11y-cli", AccessibilityOffloadHandler(this))
@@ -901,9 +897,6 @@ class MinisApp : Application(), ImageLoaderFactory {
 
         // Initialize offload permission manager
         OffloadPermissionManager.init(this)
-
-        // Initialize speech-recognition adapter layer (system + provider engines).
-        com.openminis.app.speech.SpeechRecognitionManager.init(this)
 
         // Initialize global power key hardware wakeup daemon & socket server
         com.openminis.app.daemon.PowerKeyDaemonManager.start(this)
