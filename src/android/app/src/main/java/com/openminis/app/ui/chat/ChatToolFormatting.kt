@@ -62,6 +62,8 @@ internal fun toolAccentColor(toolName: String): Color = when (ToolNames.canonica
     ToolNames.EDIT -> Color(0xFFFF9500)
     ToolNames.BROWSER -> Color(0xFF007AFF)
     ToolNames.MEMORY -> Color(0xFFFF2D55)
+    // [T-skill-learning-loop] Indigo, distinct from memory's red and the browsers' blue.
+    ToolNames.SKILL -> Color(0xFF5856D6)
     "web_search" -> Color(0xFF32ADE6)    // iOS: .cyan for search
     // [T-sub-agents-v1] Current name + the pre-rename one still in shipped transcripts.
     ToolNames.SUBAGENT -> HelperAccentStatic  // iOS: HelperAccent.color (electric violet)
@@ -110,6 +112,7 @@ internal fun toolAccentColorInt(toolName: String?): Int = when (ToolNames.canoni
     ToolNames.EDIT -> 0xFFFF9500.toInt()
     ToolNames.BROWSER -> 0xFF007AFF.toInt()
     ToolNames.MEMORY -> 0xFFFF2D55.toInt()
+    ToolNames.SKILL -> 0xFF5856D6.toInt()
     "web_search" -> 0xFF32ADE6.toInt()
     ToolNames.SUBAGENT -> 0xFFAF52DE.toInt()
     else -> 0xFF8E8E93.toInt()
@@ -132,6 +135,7 @@ internal fun friendlyToolTitleFor(toolName: String?): String = when (ToolNames.c
     ToolNames.EDIT -> "Edit File"
     ToolNames.BROWSER -> "Browse Web"
     ToolNames.MEMORY -> "Write Memory"
+    ToolNames.SKILL -> "Skill"
     ToolNames.MEMORY -> "Read Memory"
     "web_search" -> "Search Web"
     else -> toolName.orEmpty()
@@ -149,6 +153,7 @@ internal fun toolDisplayName(toolName: String): String = when (ToolNames.canonic
     ToolNames.BROWSER -> "browser"
     ToolNames.MEMORY -> "memory"
     ToolNames.MEMORY -> "memory"
+    ToolNames.SKILL -> "skills"
     "web_search" -> "search"
     ToolNames.SUBAGENT -> "agent"
     else -> toolName
@@ -165,6 +170,7 @@ internal fun toolTitleLabel(toolName: String): String = when (ToolNames.canonica
     ToolNames.EDIT -> "Minis is editing File"
     ToolNames.BROWSER -> "Minis is using Browser"
     ToolNames.MEMORY -> "Minis is using Memory"
+    ToolNames.SKILL -> "Minis is using Skills"
     "web_search" -> "Minis is using Search"
     ToolNames.SUBAGENT -> "Minis is using an Agent"
     else -> "Minis is using ${toolDisplayName(toolName)}"

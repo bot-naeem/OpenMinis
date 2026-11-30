@@ -41,6 +41,10 @@ object AgentTools {
         browserEnabled: Boolean = true,
         // Screen automation tool — capture and touch on physical phone display.
         screenEnabled: Boolean = true,
+        // [T-skill-learning-loop] Settings › Agent Tools can remove the skill
+        // write tool. Defaults on: without it the agent can read skills but
+        // never curate them.
+        skillsEnabled: Boolean = true,
         // [T-sub-agents-v1] The names of the enabled sub agents, in roster
         // order. These become `subagent_task.agent`'s enum, and the caller
         // rebuilds them every turn: the schema is not cached, so a rename takes
@@ -64,6 +68,7 @@ object AgentTools {
             add(ScreenTool.touchDefinition())
         }
         if (memoryEnabled) add(memoryDefinition())
+        if (skillsEnabled) add(SkillTools.definition())
         if (!isHelper && delegateEnabled) {
             add(subAgentTaskDefinition(rosterNames))
         }

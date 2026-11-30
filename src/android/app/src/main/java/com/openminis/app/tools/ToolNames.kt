@@ -25,6 +25,7 @@ object ToolNames {
     const val SCREEN_TOUCH = "screen_touch"
     const val MEMORY = "memory"
     const val SUBAGENT = "subagent"
+    const val SKILL = "skill"
 
     /** Pre-rename name → current name. */
     private val ALIASES: Map<String, String> = mapOf(
@@ -67,7 +68,7 @@ object ToolNames {
      * resolves.
      */
     private val CANONICAL_BY_SQUASHED: Map<String, String> =
-        (listOf(BASH, READ, WRITE, EDIT, BROWSER, SCREEN, SCREEN_VIEW, SCREEN_TOUCH, MEMORY, SUBAGENT) + ALIASES.keys)
+        (listOf(BASH, READ, WRITE, EDIT, BROWSER, SCREEN, SCREEN_VIEW, SCREEN_TOUCH, MEMORY, SUBAGENT, SKILL) + ALIASES.keys)
             .associateBy { squash(it) }
             .mapKeys { (k, _) -> k }
             .mapValues { (_, canonical) -> ALIASES[canonical] ?: canonical }

@@ -29,6 +29,12 @@ enum class AgentToolSwitch(val key: String, val defaultValue: Boolean) {
 
     /** screen — physical device screen automation, on by default. */
     SCREEN("agent.tools.screen.enabled", true),
+
+    /** [T-skill-learning-loop] skill — read/write the reusable-procedure store,
+     *  on by default. The skills themselves stay injected into the prompt even
+     *  when off; only the agent's ability to author them is gated, mirroring
+     *  how Hermes keeps discovery but gates skill_manage. */
+    SKILL("agent.tools.skill.enabled", true),
     ;
 
     fun isEnabled(context: Context): Boolean =
@@ -52,6 +58,7 @@ enum class AgentToolSwitch(val key: String, val defaultValue: Boolean) {
             // replayed call from an older transcript is still governed.
             ToolNames.SUBAGENT -> AGENTS
             ToolNames.SCREEN, ToolNames.SCREEN_VIEW, ToolNames.SCREEN_TOUCH -> SCREEN
+            ToolNames.SKILL -> SKILL
             else -> null
         }
 

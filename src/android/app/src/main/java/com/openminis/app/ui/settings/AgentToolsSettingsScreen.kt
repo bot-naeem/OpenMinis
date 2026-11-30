@@ -32,6 +32,11 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
     var screenEnabled by remember {
         mutableStateOf(AgentToolSwitch.SCREEN.isEnabled(context))
     }
+    // [T-skill-learning-loop] Authoring only: the skills themselves stay in the
+    // prompt when this is off.
+    var skillEnabled by remember {
+        mutableStateOf(AgentToolSwitch.SKILL.isEnabled(context))
+    }
 
     SettingsScaffold(title = stringResource(R.string.settings_agent_tools), onBack = onBack) {
         SettingsSection(footer = stringResource(R.string.agent_tools_screen_footer)) {
@@ -52,6 +57,17 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
                 onCheckedChange = {
                     browserEnabled = it
                     AgentToolSwitch.BROWSER.setEnabled(context, it)
+                },
+                showDivider = false,
+            )
+        }
+        SettingsSection(footer = stringResource(R.string.agent_tools_skill_footer)) {
+            SettingsSwitchRow(
+                title = stringResource(R.string.agent_tools_skill),
+                checked = skillEnabled,
+                onCheckedChange = {
+                    skillEnabled = it
+                    AgentToolSwitch.SKILL.setEnabled(context, it)
                 },
                 showDivider = false,
             )

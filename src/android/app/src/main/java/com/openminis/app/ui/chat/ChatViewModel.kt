@@ -1967,6 +1967,9 @@ class ChatViewModel(
             delegateEnabled = com.openminis.app.tools.AgentToolSwitch.AGENTS.isEnabled(context),
             browserEnabled = com.openminis.app.tools.AgentToolSwitch.BROWSER.isEnabled(context),
             screenEnabled = com.openminis.app.tools.AgentToolSwitch.SCREEN.isEnabled(context),
+            // [T-skill-learning-loop] The write surface for skills, on unless the
+            // user turned it off in Settings › Agent Runtime › Agent Tools.
+            skillsEnabled = com.openminis.app.tools.AgentToolSwitch.SKILL.isEnabled(context),
             // [T-sub-agents-v1] Rebuilt on every schema build (this property is
             // not cached), so renaming a sub agent takes effect on the next
             // request and the enum can never advertise a name the resolver
@@ -10902,6 +10905,11 @@ class ChatViewModel(
         // loop or survive a cancel. A mid-loop injection that carries its own
         // prefill re-arms it (see the injectQueuedPromptsAsNewTurn call site).
         var pendingScriptedTurn: com.openminis.app.scheduled.ScriptedToolTurn? = scriptedTurnFor(prefill)
+        // [T-skill-learning-loop] The trigger signal for the end-of-turn review.
+        // Counts what actually ran instead of trusting the model's own claim
+        // that it finished — see SkillReview.shouldReview.
+        val loopToolCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val loopToolNames = java.util.Collections.synchronizedList(mutableListOf<String>())
         for (turn in 0 until turnCap) {
             com.openminis.app.ui.aurora.AuroraGlowManager.setState(com.openminis.app.ui.aurora.AuroraState.THINKING)
             // [T-android-switch-model-next-request] The user picked another
@@ -12859,6 +12867,8 @@ class ChatViewModel(
 
                         android.util.Log.d("ToolChain[VM]", "[turn=$turn] executeTool START name=$name args=${argsStr.take(200)}")
                         com.openminis.app.ui.aurora.AuroraGlowManager.setState(com.openminis.app.ui.aurora.AuroraState.EXECUTING)
+                        loopToolCalls.incrementAndGet()
+                        loopToolNames.add(name)
                         val result = executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText)
                         android.util.Log.d("ToolChain[VM]", "[turn=$turn] executeTool END name=$name success=${result.success} title=${result.toolTitle} outputLen=${result.output.length} output=${result.output.take(200)}")
 
@@ -13168,9 +13178,61 @@ class ChatViewModel(
         } else {
             AppLogger.info(TAG_STREAM, "runAgentLoop EXIT (loop body ended naturally)")
         }
+        // [T-skill-learning-loop] Last thing before the loop's resources are
+        // released: decide whether this run taught anything worth keeping.
+        // Fire-and-forget — the answer has already been delivered, and a
+        // review must never delay or break the reply.
+        maybeRunSkillReview(
+            provider = provider,
+            toolCallsThisRun = loopToolCalls.get(),
+            toolNames = loopToolNames.toList(),
+        )
         com.openminis.app.ime.ImeManager.release(context, activeSessionId)
         com.openminis.app.notification.HeadsUpNotificationManager.release(context, activeSessionId)
         com.openminis.app.ui.aurora.AuroraGlowManager.release(context, activeSessionId)
+    }
+
+    /**
+     * [T-skill-learning-loop] The decision half of Hermes' background review,
+     * sized for a phone: counter-triggered, one short JSON call, off the reply's
+     * critical path.
+     *
+     * Deliberately NOT tied to "the model said it was done": a run earns a
+     * review by having executed at least [SkillReview.MIN_TOOL_CALLS] tools,
+     * by the user explicitly asking to remember a behaviour, and by enough time
+     * having passed since the last review. Helpers are excluded — they are
+     * one-shot workers with no long-term store.
+     */
+    private fun maybeRunSkillReview(
+        provider: LLMProvider,
+        toolCallsThisRun: Int,
+        toolNames: List<String>,
+    ) {
+        val repo = skillRepository ?: return
+        if (isHelper) return
+        // Only the newest user turn can carry "记住 / from now on": it is the
+        // one that shaped this run.
+        val lastUserText = agentHistory.lastOrNull { it.role == LLMMessage.Role.USER }
+            ?.content.orEmpty()
+        val forced = com.openminis.app.skills.SkillReview.userAskedToRemember(lastUserText)
+        if (!com.openminis.app.skills.SkillReview.shouldReview(context, toolCallsThisRun, forced)) return
+
+        val digest = com.openminis.app.skills.SkillReview.digestFrom(agentHistory, toolNames)
+        val sid = activeSessionId
+        AppLogger.info(
+            TAG_STREAM,
+            "[SkillReview] due toolCalls=$toolCallsThisRun forced=$forced tools=${toolNames.distinct()}",
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = com.openminis.app.skills.SkillReview.review(
+                context = context,
+                provider = provider,
+                repo = repo,
+                sessionId = sid,
+                digest = digest,
+            )
+            if (outcome != null) AppLogger.info(TAG_STREAM, "[SkillReview] $outcome")
+        }
     }
 
     /**
@@ -13340,6 +13402,24 @@ class ChatViewModel(
                 }.getOrDefault(false)
                 if (hasContent) executeMemoryWriteTool(argsJson) else executeMemoryGetTool(argsJson)
             }
+            // [T-skill-learning-loop] Read/write the reusable-procedure store.
+            // Goes through the same per-session read-before-write rule the tool
+            // enforces, and the switch is checked here as well as at the schema
+            // (a replayed turn can still emit a call for a now-disabled tool).
+            ToolNames.SKILL ->
+                if (com.openminis.app.tools.AgentToolSwitch.SKILL.isEnabled(context)) {
+                    val repo = skillRepository
+                    if (repo == null) {
+                        ToolExecutionResult("Error: skills are not available in this context", false)
+                    } else {
+                        val r = com.openminis.app.tools.SkillTools.execute(
+                            argsJson, repo, activeSessionId,
+                        )
+                        ToolExecutionResult(r.output, r.success, toolTitle = r.toolTitle)
+                    }
+                } else {
+                    toolDisabledResult(ToolNames.SKILL)
+                }
             // [T-sub-agents-v1] One tool, five actions. ToolNames.canonical()
             // folds subagent_task/delegate_task/agent_status into `subagent`
             // upstream, so a replayed pre-rename call lands here too.
