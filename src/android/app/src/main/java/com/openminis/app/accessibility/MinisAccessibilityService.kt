@@ -118,8 +118,20 @@ class MinisAccessibilityService : AccessibilityService() {
         eventListeners.remove(listener)
     }
 
-    fun rootNodes(): List<AccessibilityNodeInfo> {
+    fun rootNodes(displayId: Int = Display.DEFAULT_DISPLAY): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
+        if (displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val perDisplay = windowsOnAllDisplays
+                val list = perDisplay.get(displayId)
+                if (list != null) {
+                    for (w in list) {
+                        w.root?.let { out.add(it) }
+                    }
+                }
+            } catch (_: Throwable) {}
+            return out
+        }
         try {
             for (w in windows ?: emptyList()) {
                 w.root?.let { out.add(it) }

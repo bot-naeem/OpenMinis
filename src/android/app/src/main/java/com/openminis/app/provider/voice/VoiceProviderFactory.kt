@@ -110,6 +110,7 @@ object VoiceProviderFactory {
             ProviderType.kimiCode -> null
             ProviderType.glm ->
                 ZhipuVoiceProvider(instance.id, custom ?: ZhipuVoiceProvider.DEFAULT_ORIGIN, apiKey)
+            ProviderType.nvidiaNim -> null
             // [T-copilot-provider] Copilot is chat-only — no TTS/STT endpoints.
             ProviderType.githubCopilot -> null
             // [T-android-provider-type-parity] No voice support for types this

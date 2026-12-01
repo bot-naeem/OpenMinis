@@ -223,6 +223,15 @@ object ProviderFactory {
                     customUserAgent = instance.customUserAgent,
                 )
             }
+            ProviderType.nvidiaNim -> {
+                val base = basePath ?: "https://integrate.api.nvidia.com/v1"
+                OpenAIProvider(
+                    apiKey = apiKey,
+                    model = model,
+                    basePath = base,
+                    customUserAgent = instance.customUserAgent,
+                )
+            }
             ProviderType.githubCopilot -> {
                 // [T-copilot-provider] Chat is plain OpenAI Chat Completions at
                 // api.githubcopilot.com, so the existing provider carries it —

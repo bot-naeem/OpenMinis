@@ -17,11 +17,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
+import com.openminis.app.display.VirtualDisplayManager
+import com.openminis.app.display.VirtualDisplayProtocol
 import com.openminis.app.offload.ShizukuManager
 import com.openminis.app.sandbox.PRootKernel
 import com.openminis.app.sandbox.RootAccess
@@ -70,11 +73,13 @@ object ScreenTool {
         val bounds: Rect,
         val centerNormalized: Pair<Int, Int>,
         val clickable: Boolean,
+        val source: String = "a11y",
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("id", id)
             if (text.isNotEmpty()) put("text", text)
             if (contentDesc.isNotEmpty()) put("desc", contentDesc)
+            if (source != "a11y") put("source", source)
             put("center", JSONArray().put(centerNormalized.first).put(centerNormalized.second))
             put("bounds", JSONArray().put(bounds.left).put(bounds.top).put(bounds.right).put(bounds.bottom))
         }
@@ -118,21 +123,21 @@ object ScreenTool {
 
     fun viewDefinition(): AgentToolDefinition = AgentToolDefinition(
         name = ToolNames.SCREEN_VIEW,
-        description = "Capture the physical Android screen for visual perception and element grounding (aligned with Doubao Phone Assistant / UI-TARS). " +
-            "Returns the visual image directly to the multimodal model. " +
-            "Supports Set-of-Marks (SoM): when `som: true` (default), interactive UI elements (buttons, inputs, tabs) are visually tagged with numbered badges [1], [2]... on the image, and a list of elements with their text and center coordinates is returned in JSON. " +
-            "Set `som: false` to receive a clean, untagged screenshot for pure visual models like UI-TARS. " +
-            "Supports Root, Shizuku, and AccessibilityService backends automatically.",
+        description = "Perceive the Android screen using a 3-tier progressive pipeline: L1 Accessibility Tree -> L2 On-device Offline OCR -> L3 VLM Vision screenshot. " +
+            "Control the tier with `mode`: 'auto' (default, starts with L1/L2 structured text elements to save tokens and escalates to L3 screenshot only when needed), " +
+            "'a11y' (L1 only, ultra-fast text tree, no screenshot), 'ocr' (L1 + L2 offline OCR fused text elements, ideal for text-only models), or " +
+            "'vision' (L3, forces attaching the screenshot image with optional Set-of-Marks badges [1], [2]... for visual inspection).",
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 5-10 word summary of what this tool call does, shown to the user. Use the same language as the user."),
-            "som" to AgentToolParam("boolean", "Whether to overlay Set-of-Marks (SoM) numbered badges on interactive elements. Default is true. Set false for pure coordinate models like UI-TARS."),
-            "delay_ms" to AgentToolParam("integer", "Optional delay in milliseconds before taking screenshot to let animations or page loading settle (default: 0)."),
-            "max_edge" to AgentToolParam("integer", "Maximum dimension in pixels for image scaling (default: 1280). Keeps visual detail within model context limits."),
-            "quality" to AgentToolParam("integer", "JPEG compression quality from 10 to 100 (default: 80)."),
+            "mode" to AgentToolParam("string", "Perception tier: 'auto' (default progressive L1->L2->L3), 'a11y' (L1 tree only), 'ocr' (L1+L2 text+OCR only), 'vision' (force L3 image).", enumValues = listOf("auto", "a11y", "ocr", "vision")),
+            "som" to AgentToolParam("boolean", "Whether to overlay Set-of-Marks (SoM) numbered badges on interactive elements when an image is attached. Default is true."),
+            "delay_ms" to AgentToolParam("integer", "Optional delay in milliseconds before perceiving screen to let animations or page loading settle (default: 0)."),
+            "max_edge" to AgentToolParam("integer", "Maximum dimension in pixels for image scaling when L3 vision is attached (default: 1280)."),
+            "quality" to AgentToolParam("integer", "JPEG compression quality from 10 to 100 when L3 vision is attached (default: 80)."),
             "backend" to AgentToolParam("string", "Explicit backend to use ('auto', 'root', 'shizuku', 'a11y'). Default is 'auto'.", enumValues = listOf("auto", "root", "shizuku", "a11y")),
         ),
         required = listOf("tool_title"),
-        propertyOrdering = listOf("tool_title", "som", "delay_ms", "max_edge", "quality", "backend"),
+        propertyOrdering = listOf("tool_title", "mode", "som", "delay_ms", "max_edge", "quality", "backend"),
     )
 
     fun touchDefinition(): AgentToolDefinition = AgentToolDefinition(
@@ -182,9 +187,10 @@ object ScreenTool {
         val quality = o.optInt("quality", DEFAULT_JPEG_QUALITY)
         val backendPref = o.optString("backend", "auto").trim().lowercase()
         val som = o.optBoolean("som", true)
+        val mode = ScreenPerceptionFusion.PerceptionMode.parse(o.optString("mode", "auto"))
 
         if (delayMs > 0) sleepQuietly(delayMs)
-        return executeCapture(context, sessionId, maxEdge, quality, backendPref, toolTitle, enableSom = som)
+        return executeCapture(context, sessionId, maxEdge, quality, backendPref, toolTitle, enableSom = som, mode = mode)
     }
 
     fun executeTouch(argsJson: String, sessionId: String?, context: Context): ToolExecutionResult {
@@ -212,7 +218,8 @@ object ScreenTool {
             val maxEdge = o.optInt("max_edge", DEFAULT_MAX_EDGE)
             val quality = o.optInt("quality", DEFAULT_JPEG_QUALITY)
             val som = o.optBoolean("som", true)
-            return executeCapture(context, sessionId, maxEdge, quality, backendPref, toolTitle, enableSom = som)
+            val mode = ScreenPerceptionFusion.PerceptionMode.parse(o.optString("mode", "auto"))
+            return executeCapture(context, sessionId, maxEdge, quality, backendPref, toolTitle, enableSom = som, mode = mode)
         }
 
         return dispatchTouchAction(o, action, toolTitle, backendPref, settleMs, captureAfter, sessionId, context)
@@ -233,6 +240,47 @@ object ScreenTool {
         }
     }
 
+    private data class TargetDisplay(
+        val displayId: Int,
+        val width: Int,
+        val height: Int,
+        val isVirtual: Boolean,
+        val error: String? = null,
+    )
+
+    private fun resolveTargetDisplay(context: Context, sessionId: String?): TargetDisplay {
+        if (VirtualDisplayManager.shouldUseVirtualDisplay(context)) {
+            val sid = sessionId ?: "default_screen_session"
+            val vInfo = VirtualDisplayManager.acquire(context, sid)
+            if (vInfo != null) {
+                return TargetDisplay(
+                    displayId = vInfo.displayId,
+                    width = vInfo.width,
+                    height = vInfo.height,
+                    isVirtual = true,
+                )
+            }
+            // Never silently fall back to the physical main display when the user
+            // explicitly enabled Hidden Virtual Display mode — otherwise actions
+            // would suddenly hijack the main screen.
+            val detail = VirtualDisplayManager.snapshot.value.lastError ?: "VirtualDisplay acquire returned null"
+            return TargetDisplay(
+                displayId = -1,
+                width = 0,
+                height = 0,
+                isVirtual = true,
+                error = "Virtual display unavailable ($detail). Refusing to fall back to physical main screen while Hidden Virtual Display mode is enabled.",
+            )
+        }
+        val (w, h) = getDisplayBounds(context)
+        return TargetDisplay(
+            displayId = Display.DEFAULT_DISPLAY,
+            width = w,
+            height = h,
+            isVirtual = false,
+        )
+    }
+
     private fun dispatchTouchAction(
         o: JSONObject,
         action: String,
@@ -243,12 +291,23 @@ object ScreenTool {
         sessionId: String?,
         context: Context,
     ): ToolExecutionResult {
-        val (screenW, screenH) = getDisplayBounds(context)
-        sessionId?.let { sid ->
-            com.openminis.app.ime.ImeManager.acquire(context, sid)
-            com.openminis.app.notification.HeadsUpNotificationManager.acquire(context, sid)
-            com.openminis.app.ui.aurora.AuroraGlowManager.acquire(context, sid)
-            com.openminis.app.ui.overlay.AgentInterventionOverlayManager.show(context, sid)
+        val target = resolveTargetDisplay(context, sessionId)
+        if (target.error != null) {
+            val errOut = JSONObject().put("ok", false).put(
+                "error",
+                JSONObject().put("code", "VIRTUAL_DISPLAY_UNAVAILABLE").put("message", target.error),
+            )
+            return ToolExecutionResult(errOut.toString(2), false, toolTitle = toolTitle)
+        }
+        val screenW = target.width
+        val screenH = target.height
+        val displayId = target.displayId
+        if (!target.isVirtual) {
+            sessionId?.let { sid ->
+                com.openminis.app.ime.ImeManager.acquire(context, sid)
+                com.openminis.app.notification.HeadsUpNotificationManager.acquire(context, sid)
+                com.openminis.app.ui.aurora.AuroraGlowManager.acquire(context, sid)
+            }
         }
 
         return when (action) {
@@ -263,9 +322,12 @@ object ScreenTool {
                     return ToolExecutionResult("Error: 'app' (application name or package) is required for launch action", false, toolTitle = toolTitle)
                 }
 
-                val actRes = performLaunch(appTarget, context, backendPref)
+                val actRes = performLaunch(appTarget, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
+                }
+                if (target.isVirtual) {
+                    VirtualDisplayManager.recordLaunchedPackage(actRes.resolvedPackage)
                 }
 
                 val waitSettle = settleMs.coerceAtLeast(1000L)
@@ -275,6 +337,8 @@ object ScreenTool {
                     put("app", appTarget)
                     put("resolved_package", actRes.resolvedPackage)
                     put("backend", actRes.backend)
+                    put("display_id", displayId)
+                    put("virtual_display", target.isVirtual)
                     put("settle_ms", waitSettle)
                 }
 
@@ -290,7 +354,7 @@ object ScreenTool {
                 val (realX, realY, rawX, rawY) = resolveCoordsFromInput(o, screenW, screenH)
                     ?: return ToolExecutionResult("Error: target required (specify 'element', 'point', or 'x' and 'y')", false, toolTitle = toolTitle)
 
-                val actRes = performTap(realX, realY, context, backendPref)
+                val actRes = performTap(realX, realY, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -310,7 +374,7 @@ object ScreenTool {
                 val (realX, realY, rawX, rawY) = resolveCoordsFromInput(o, screenW, screenH)
                     ?: return ToolExecutionResult("Error: target required for double_click", false, toolTitle = toolTitle)
 
-                val actRes = performDoubleTap(realX, realY, context, backendPref)
+                val actRes = performDoubleTap(realX, realY, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -331,7 +395,7 @@ object ScreenTool {
                     ?: return ToolExecutionResult("Error: target required for long_press", false, toolTitle = toolTitle)
 
                 val durationMs = o.optLong("duration_ms", 800L).coerceIn(200L, 5000L)
-                val actRes = performLongPress(realX, realY, durationMs, context, backendPref)
+                val actRes = performLongPress(realX, realY, durationMs, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -349,8 +413,8 @@ object ScreenTool {
 
             "swipe", "drag" -> {
                 val startCoords = resolveCoordsFromInput(o, screenW, screenH)
-                val rawToX = if (o.has("to_x")) o.getInt("to_x") else null
-                val rawToY = if (o.has("to_y")) o.getInt("to_y") else null
+                val rawToX = parseIntFlexible(o, "to_x")
+                val rawToY = parseIntFlexible(o, "to_y")
 
                 val targetCoords = if (rawToX != null && rawToY != null) {
                     val (rx, ry) = normalizeCoords(rawToX, rawToY, screenW, screenH)
@@ -362,7 +426,7 @@ object ScreenTool {
                 }
 
                 val durationMs = o.optLong("duration_ms", DEFAULT_SWIPE_DURATION_MS).coerceIn(50L, 5000L)
-                val actRes = performSwipe(startCoords.realX, startCoords.realY, targetCoords.realX, targetCoords.realY, durationMs, context, backendPref)
+                val actRes = performSwipe(startCoords.realX, startCoords.realY, targetCoords.realX, targetCoords.realY, durationMs, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -388,7 +452,7 @@ object ScreenTool {
             "scroll" -> {
                 val direction = o.optString("direction", "down").lowercase()
                 val durationMs = o.optLong("duration_ms", DEFAULT_SWIPE_DURATION_MS).coerceIn(50L, 5000L)
-                val (coords, actRes) = performScroll(direction, durationMs, screenW, screenH, context, backendPref)
+                val (coords, actRes) = performScroll(direction, durationMs, screenW, screenH, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -422,11 +486,11 @@ object ScreenTool {
                 // If element or coordinates were passed, tap it first to ensure focus
                 val targetCoords = resolveCoordsFromInput(o, screenW, screenH)
                 if (targetCoords != null) {
-                    performTap(targetCoords.realX, targetCoords.realY, context, backendPref)
+                    performTap(targetCoords.realX, targetCoords.realY, context, backendPref, displayId)
                     sleepQuietly(400) // 400ms to allow view focus & soft keyboard initialization
                 }
 
-                val actRes = performType(text, context, backendPref, targetCoords, clearFirst = clear)
+                val actRes = performType(text, context, backendPref, targetCoords, clearFirst = clear, displayId = displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -457,7 +521,7 @@ object ScreenTool {
                 if (key.isEmpty()) {
                     return ToolExecutionResult("Error: 'key' is required for key action", false, toolTitle = toolTitle)
                 }
-                val actRes = performKey(key, context, backendPref)
+                val actRes = performKey(key, context, backendPref, displayId)
                 if (!actRes.success) {
                     return ToolExecutionResult(actRes.toErrorJson().toString(2), false, toolTitle = toolTitle)
                 }
@@ -491,11 +555,19 @@ object ScreenTool {
 
             "takeover", "call_user" -> {
                 val message = o.optString("message", "请在手机上完成敏感操作（如滑块验证码、指纹或支付密码），完成后回复继续。")
+                val movedToPhysical = if (target.isVirtual) {
+                    VirtualDisplayManager.bringAppToPhysicalDisplay(context)
+                } else {
+                    false
+                }
                 val out = JSONObject().apply {
                     put("ok", true)
                     put("action", "takeover")
                     put("status", "waiting_user_takeover")
                     put("message", message)
+                    if (target.isVirtual) {
+                        put("moved_to_physical_display", movedToPhysical)
+                    }
                 }
                 ToolExecutionResult(out.toString(2), true, toolTitle = toolTitle)
             }
@@ -513,8 +585,8 @@ object ScreenTool {
     private data class QuadCoords(val realX: Int, val realY: Int, val normX: Int, val normY: Int)
 
     private fun resolveCoordsFromInput(o: JSONObject, screenW: Int, screenH: Int): QuadCoords? {
-        if (o.has("element")) {
-            val elemId = o.getInt("element")
+        val elemId = parseIntFlexible(o, "element")
+        if (elemId != null) {
             val elem = lastPerceivedElements[elemId] ?: return null
             val rx = elem.bounds.centerX().coerceIn(0, screenW)
             val ry = elem.bounds.centerY().coerceIn(0, screenH)
@@ -529,8 +601,8 @@ object ScreenTool {
             }
         }
 
-        val rawX = if (o.has("x")) o.getInt("x") else null
-        val rawY = if (o.has("y")) o.getInt("y") else null
+        val rawX = parseIntFlexible(o, "x")
+        val rawY = parseIntFlexible(o, "y")
         if (rawX != null && rawY != null) {
             val (rx, ry) = normalizeCoords(rawX, rawY, screenW, screenH)
             return QuadCoords(rx, ry, rawX, rawY)
@@ -539,15 +611,41 @@ object ScreenTool {
         return null
     }
 
+    /**
+     * Tolerant integer parser for LLM tool arguments: accepts JSON numbers
+     * (`500`, `500.0`), strings (`"500"`, `"[500]"`), or single-element arrays
+     * (`[500]`) instead of throwing `JSONException`.
+     */
+    fun parseIntValue(raw: Any?): Int? {
+        if (raw == null || raw === JSONObject.NULL) return null
+        when (raw) {
+            is Number -> return raw.toDouble().roundToInt()
+            is JSONArray -> return if (raw.length() > 0) parseIntValue(raw.opt(0)) else null
+        }
+        val str = raw.toString().trim()
+        if (str.isEmpty()) return null
+        str.toIntOrNull()?.let { return it }
+        str.toDoubleOrNull()?.let { return it.roundToInt() }
+        val match = Regex("-?\\d+(?:\\.\\d+)?").find(str) ?: return null
+        return match.value.toDoubleOrNull()?.roundToInt()
+    }
+
+    fun parseIntFlexible(o: JSONObject, key: String): Int? {
+        if (!o.has(key) || o.isNull(key)) return null
+        return parseIntValue(o.opt(key))
+    }
+
     fun parsePoint(pointVal: Any?): Pair<Int, Int>? {
-        if (pointVal == null) return null
+        if (pointVal == null || pointVal === JSONObject.NULL) return null
         if (pointVal is JSONArray && pointVal.length() >= 2) {
-            return Pair(pointVal.getInt(0), pointVal.getInt(1))
+            val x = parseIntValue(pointVal.opt(0)) ?: return null
+            val y = parseIntValue(pointVal.opt(1)) ?: return null
+            return Pair(x, y)
         }
         val str = pointVal.toString().trim()
-        val match = Regex("(\\d+)\\s*[,\\s]\\s*(\\d+)").find(str) ?: return null
-        val x = match.groupValues[1].toIntOrNull() ?: return null
-        val y = match.groupValues[2].toIntOrNull() ?: return null
+        val match = Regex("(-?\\d+(?:\\.\\d+)?)\\s*[,\\s]\\s*(-?\\d+(?:\\.\\d+)?)").find(str) ?: return null
+        val x = match.groupValues[1].toDoubleOrNull()?.roundToInt() ?: return null
+        val y = match.groupValues[2].toDoubleOrNull()?.roundToInt() ?: return null
         return Pair(x, y)
     }
 
@@ -581,9 +679,14 @@ object ScreenTool {
 
     // ── Visual Grounding & SoM (Set-of-Marks) ─────────────────────────────
 
-    fun detectInteractiveElements(context: Context, screenW: Int, screenH: Int): List<DetectedElement> {
+    fun detectInteractiveElements(
+        context: Context,
+        screenW: Int,
+        screenH: Int,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): List<DetectedElement> {
         val a11y = MinisAccessibilityService.getInstance() ?: return emptyList()
-        val roots = a11y.rootNodes()
+        val roots = a11y.rootNodes(displayId)
         if (roots.isEmpty()) return emptyList()
 
         val rawElements = mutableListOf<DetectedElement>()
@@ -716,8 +819,55 @@ object ScreenTool {
         toolTitle: String,
         extraData: JSONObject? = null,
         enableSom: Boolean = true,
+        mode: ScreenPerceptionFusion.PerceptionMode = ScreenPerceptionFusion.PerceptionMode.AUTO,
     ): ToolExecutionResult {
-        val capResult = captureRawBitmap(context, backendPref)
+        val target = resolveTargetDisplay(context, sessionId)
+        if (target.error != null) {
+            val errOut = JSONObject().put("ok", false).put(
+                "error",
+                JSONObject().put("code", "VIRTUAL_DISPLAY_UNAVAILABLE").put("message", target.error),
+            )
+            return ToolExecutionResult(errOut.toString(2), false, toolTitle = toolTitle)
+        }
+
+        // L1 Fast-path: pure Accessibility tree without taking any screenshot or running OCR.
+        if (mode == ScreenPerceptionFusion.PerceptionMode.A11Y) {
+            val baseW = target.width.coerceAtLeast(1)
+            val baseH = target.height.coerceAtLeast(1)
+            val detected = detectInteractiveElements(context, baseW, baseH, target.displayId)
+            lastPerceivedElements.clear()
+            detected.forEach { lastPerceivedElements[it.id] = it }
+
+            val elementsJson = JSONArray()
+            detected.forEach { elementsJson.put(it.toJson()) }
+            val json = JSONObject().apply {
+                put("ok", true)
+                put("action", "capture")
+                put("perception_mode", mode.wireName)
+                put("perception_tier", "L1_a11y")
+                put("image_attached", false)
+                put("elements_count", detected.size)
+                if (detected.isNotEmpty()) put("elements", elementsJson)
+                if (detected.isEmpty()) {
+                    put("hint", "No accessibility elements detected. Retry with mode='ocr' or mode='vision'.")
+                }
+                put("display", JSONObject().apply {
+                    put("display_id", target.displayId)
+                    put("virtual", target.isVirtual)
+                    put("width", baseW)
+                    put("height", baseH)
+                })
+                put("backend", if (target.isVirtual) "virtual_a11y" else "a11y")
+                if (extraData != null) put("action_result", extraData)
+            }
+            return ToolExecutionResult(
+                output = json.toString(2),
+                success = true,
+                toolTitle = toolTitle,
+            )
+        }
+
+        val capResult = captureRawBitmap(context, backendPref, target, maxEdge, quality)
         val rawBitmap = capResult.bitmap
             ?: return ToolExecutionResult(
                 output = JSONObject().apply {
@@ -733,9 +883,8 @@ object ScreenTool {
 
         val origW = rawBitmap.width
         val origH = rawBitmap.height
-        val (screenW, screenH) = getDisplayBounds(context)
-        val baseW = if (screenW > 0) screenW else origW
-        val baseH = if (screenH > 0) screenH else origH
+        val baseW = if (target.width > 0) target.width else origW
+        val baseH = if (target.height > 0) target.height else origH
 
         // Perceptual frame diff: track UI state transitions across turns
         val lumaSig = computeLumaSignature(rawBitmap)
@@ -745,10 +894,97 @@ object ScreenTool {
         lastFrameLumaBySession[sessKey] = lumaSig
         val screenChanged = prevLuma == null || diffRatio >= 0.008f
 
-        // Visual Grounding: detect interactive elements via Accessibility
-        val detected = detectInteractiveElements(context, baseW, baseH)
+        // L1: Accessibility tree elements
+        val a11yDetected = detectInteractiveElements(context, baseW, baseH, target.displayId)
+        val rawA11yNodes = a11yDetected.map { elem ->
+            ScreenPerceptionFusion.RawNode(
+                text = elem.text,
+                contentDesc = elem.contentDesc,
+                className = elem.className,
+                bounds = ScreenPerceptionFusion.Box(
+                    elem.bounds.left, elem.bounds.top, elem.bounds.right, elem.bounds.bottom,
+                ),
+                clickable = elem.clickable,
+                source = "a11y",
+            )
+        }
+
+        // L2: On-device offline OCR (triggered by mode='ocr' or when L1 is sparse)
+        val ranOcr = ScreenPerceptionFusion.shouldRunOcr(mode, rawA11yNodes)
+        val ocrPairs: List<Pair<String, ScreenPerceptionFusion.Box>> = if (ranOcr) {
+            OnDeviceOcrEngine.recognize(rawBitmap).map { blk ->
+                blk.text to ScreenPerceptionFusion.Box(
+                    blk.bounds.left, blk.bounds.top, blk.bounds.right, blk.bounds.bottom,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val fusedNodes = ScreenPerceptionFusion.fuseElements(
+            a11yNodes = rawA11yNodes,
+            ocrNodes = ocrPairs,
+            bitmapW = origW,
+            bitmapH = origH,
+            screenW = baseW,
+            screenH = baseH,
+        )
+
+        val detected = fusedNodes.map { f ->
+            DetectedElement(
+                id = f.id,
+                text = f.text,
+                contentDesc = f.contentDesc,
+                className = f.className,
+                bounds = Rect(f.bounds.left, f.bounds.top, f.bounds.right, f.bounds.bottom),
+                centerNormalized = f.centerNormalized,
+                clickable = f.clickable,
+                source = f.source,
+            )
+        }
         lastPerceivedElements.clear()
         detected.forEach { lastPerceivedElements[it.id] = it }
+
+        // L3: Decide whether to attach the screenshot image to the model
+        val attachImage = ScreenPerceptionFusion.shouldAttachImage(mode, fusedNodes, screenChanged)
+        val perceptionTier = when {
+            attachImage -> "L3_vision"
+            ranOcr -> "L2_ocr"
+            else -> "L1_a11y"
+        }
+
+        val elementsJson = JSONArray()
+        detected.forEach { elementsJson.put(it.toJson()) }
+
+        if (!attachImage) {
+            if (!rawBitmap.isRecycled) rawBitmap.recycle()
+            val json = JSONObject().apply {
+                put("ok", true)
+                put("action", "capture")
+                put("perception_mode", mode.wireName)
+                put("perception_tier", perceptionTier)
+                put("ocr_ran", ranOcr)
+                put("image_attached", false)
+                put("screen_changed", screenChanged)
+                put("screen_diff_ratio", (diffRatio * 1000).roundToInt() / 1000.0)
+                put("elements_count", detected.size)
+                if (detected.isNotEmpty()) put("elements", elementsJson)
+                put("hint", "Returned structured text elements without image to save tokens. Call screen_view(mode='vision') if you need to inspect icons or visual layout.")
+                put("display", JSONObject().apply {
+                    put("display_id", target.displayId)
+                    put("virtual", target.isVirtual)
+                    put("width", baseW)
+                    put("height", baseH)
+                })
+                put("backend", capResult.backend)
+                if (extraData != null) put("action_result", extraData)
+            }
+            return ToolExecutionResult(
+                output = json.toString(2),
+                success = true,
+                toolTitle = toolTitle,
+            )
+        }
 
         // Overlay Set-of-Marks if requested and elements found
         val markedBitmap = if (enableSom && detected.isNotEmpty()) {
@@ -796,12 +1032,13 @@ object ScreenTool {
         val linuxPath = "/var/minis/attachments/screenshots/$filename"
         val minisUrl = "minis://attachments/screenshots/$filename"
 
-        val elementsJson = JSONArray()
-        detected.forEach { elementsJson.put(it.toJson()) }
-
         val json = JSONObject().apply {
             put("ok", true)
             put("action", "capture")
+            put("perception_mode", mode.wireName)
+            put("perception_tier", perceptionTier)
+            put("ocr_ran", ranOcr)
+            put("image_attached", true)
             put("screen_changed", screenChanged)
             put("screen_diff_ratio", (diffRatio * 1000).roundToInt() / 1000.0)
             if (!screenChanged) {
@@ -811,8 +1048,10 @@ object ScreenTool {
             put("elements_count", detected.size)
             if (detected.isNotEmpty()) put("elements", elementsJson)
             put("display", JSONObject().apply {
-                put("width", origW)
-                put("height", origH)
+                put("display_id", target.displayId)
+                put("virtual", target.isVirtual)
+                put("width", baseW)
+                put("height", baseH)
                 put("scaled_width", scaledW)
                 put("scaled_height", scaledH)
             })
@@ -834,7 +1073,39 @@ object ScreenTool {
         )
     }
 
-    private fun captureRawBitmap(context: Context, backendPref: String): ScreenCaptureResult {
+    private fun captureRawBitmap(
+        context: Context,
+        backendPref: String,
+        target: TargetDisplay,
+        maxEdge: Int,
+        quality: Int,
+    ): ScreenCaptureResult {
+        if (target.isVirtual) {
+            val bmp = VirtualDisplayManager.captureBitmap(maxEdge, quality.coerceIn(70, 95))
+            if (bmp != null) {
+                return ScreenCaptureResult(bmp, "virtual_display_root")
+            }
+            // Fallback: try screencap targeting the virtual display ID via root.
+            if (RootAccess.isRootGranted()) {
+                val tempFile = File(context.cacheDir, "vscreencap_${System.currentTimeMillis()}.png")
+                val suRes = RootAccess.runSu(
+                    "screencap -d ${target.displayId} -p '${tempFile.absolutePath}' && chmod 666 '${tempFile.absolutePath}'",
+                    8000L,
+                )
+                if (tempFile.exists() && tempFile.length() > 0) {
+                    val fallbackBmp = BitmapFactory.decodeFile(tempFile.absolutePath)
+                    tempFile.delete()
+                    if (fallbackBmp != null) return ScreenCaptureResult(fallbackBmp, "virtual_display_screencap")
+                } else {
+                    tempFile.delete()
+                }
+                return ScreenCaptureResult(
+                    bitmap = null,
+                    backend = "virtual_display_root",
+                    errorMessage = "VirtualDisplay capture failed (displayId=${target.displayId}, screencap=${suRes?.exitCode}: ${suRes?.stderr})",
+                )
+            }
+        }
         com.openminis.app.ui.aurora.AuroraGlowManager.hideForShutter()
         try {
             return captureRawBitmapInternal(context, backendPref)
@@ -939,19 +1210,26 @@ object ScreenTool {
         }
     }
 
-    private fun performTap(realX: Int, realY: Int, context: Context, backendPref: String): ScreenActionResult {
+    private fun performTap(
+        realX: Int,
+        realY: Int,
+        context: Context,
+        backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): ScreenActionResult {
         val backends = resolveActionBackends(backendPref)
         for (b in backends) {
             when (b) {
                 "root" -> if (RootAccess.isRootGranted()) {
-                    val res = RootAccess.runSu("input tap $realX $realY", 5000L)
+                    val cmd = VirtualDisplayProtocol.buildInputCommand(displayId, "tap", realX.toString(), realY.toString())
+                    val res = RootAccess.runSu(cmd, 5000L)
                     if (res?.exitCode == 0) return ScreenActionResult(true, "root")
                 }
-                "shizuku" -> if (ShizukuManager.isReady()) {
+                "shizuku" -> if (displayId == Display.DEFAULT_DISPLAY && ShizukuManager.isReady()) {
                     val res = ShizukuManager.runProcess(arrayOf("input", "tap", realX.toString(), realY.toString()))
                     if (res.exitCode == 0) return ScreenActionResult(true, "shizuku")
                 }
-                "a11y" -> {
+                "a11y" -> if (displayId == Display.DEFAULT_DISPLAY) {
                     val a11y = MinisAccessibilityService.getInstance()
                     if (a11y != null) {
                         val path = Path().apply { moveTo(realX.toFloat(), realY.toFloat()) }
@@ -963,21 +1241,28 @@ object ScreenTool {
         return ScreenActionResult(false, "none", "No touch backend available or execution failed")
     }
 
-    private fun performDoubleTap(realX: Int, realY: Int, context: Context, backendPref: String): ScreenActionResult {
+    private fun performDoubleTap(
+        realX: Int,
+        realY: Int,
+        context: Context,
+        backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): ScreenActionResult {
         val backends = resolveActionBackends(backendPref)
         for (b in backends) {
             when (b) {
                 "root" -> if (RootAccess.isRootGranted()) {
-                    val res = RootAccess.runSu("input tap $realX $realY && sleep 0.1 && input tap $realX $realY", 5000L)
+                    val tapCmd = VirtualDisplayProtocol.buildInputCommand(displayId, "tap", realX.toString(), realY.toString())
+                    val res = RootAccess.runSu("$tapCmd && sleep 0.1 && $tapCmd", 5000L)
                     if (res?.exitCode == 0) return ScreenActionResult(true, "root")
                 }
-                "shizuku" -> if (ShizukuManager.isReady()) {
+                "shizuku" -> if (displayId == Display.DEFAULT_DISPLAY && ShizukuManager.isReady()) {
                     val r1 = ShizukuManager.runProcess(arrayOf("input", "tap", realX.toString(), realY.toString()))
                     sleepQuietly(100)
                     val r2 = ShizukuManager.runProcess(arrayOf("input", "tap", realX.toString(), realY.toString()))
                     if (r1.exitCode == 0 && r2.exitCode == 0) return ScreenActionResult(true, "shizuku")
                 }
-                "a11y" -> {
+                "a11y" -> if (displayId == Display.DEFAULT_DISPLAY) {
                     val a11y = MinisAccessibilityService.getInstance()
                     if (a11y != null) {
                         val path = Path().apply { moveTo(realX.toFloat(), realY.toFloat()) }
@@ -992,19 +1277,29 @@ object ScreenTool {
         return ScreenActionResult(false, "none", "No touch backend available for double tap")
     }
 
-    private fun performLongPress(realX: Int, realY: Int, durationMs: Long, context: Context, backendPref: String): ScreenActionResult {
+    private fun performLongPress(
+        realX: Int,
+        realY: Int,
+        durationMs: Long,
+        context: Context,
+        backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): ScreenActionResult {
         val backends = resolveActionBackends(backendPref)
         for (b in backends) {
             when (b) {
                 "root" -> if (RootAccess.isRootGranted()) {
-                    val res = RootAccess.runSu("input swipe $realX $realY $realX $realY $durationMs", durationMs + 4000L)
+                    val cmd = VirtualDisplayProtocol.buildInputCommand(
+                        displayId, "swipe", realX.toString(), realY.toString(), realX.toString(), realY.toString(), durationMs.toString(),
+                    )
+                    val res = RootAccess.runSu(cmd, durationMs + 4000L)
                     if (res?.exitCode == 0) return ScreenActionResult(true, "root")
                 }
-                "shizuku" -> if (ShizukuManager.isReady()) {
+                "shizuku" -> if (displayId == Display.DEFAULT_DISPLAY && ShizukuManager.isReady()) {
                     val res = ShizukuManager.runProcess(arrayOf("input", "swipe", realX.toString(), realY.toString(), realX.toString(), realY.toString(), durationMs.toString()))
                     if (res.exitCode == 0) return ScreenActionResult(true, "shizuku")
                 }
-                "a11y" -> {
+                "a11y" -> if (displayId == Display.DEFAULT_DISPLAY) {
                     val a11y = MinisAccessibilityService.getInstance()
                     if (a11y != null) {
                         val path = Path().apply { moveTo(realX.toFloat(), realY.toFloat()) }
@@ -1016,19 +1311,31 @@ object ScreenTool {
         return ScreenActionResult(false, "none", "No touch backend available for long press")
     }
 
-    private fun performSwipe(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Long, context: Context, backendPref: String): ScreenActionResult {
+    private fun performSwipe(
+        startX: Int,
+        startY: Int,
+        endX: Int,
+        endY: Int,
+        durationMs: Long,
+        context: Context,
+        backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): ScreenActionResult {
         val backends = resolveActionBackends(backendPref)
         for (b in backends) {
             when (b) {
                 "root" -> if (RootAccess.isRootGranted()) {
-                    val res = RootAccess.runSu("input swipe $startX $startY $endX $endY $durationMs", durationMs + 4000L)
+                    val cmd = VirtualDisplayProtocol.buildInputCommand(
+                        displayId, "swipe", startX.toString(), startY.toString(), endX.toString(), endY.toString(), durationMs.toString(),
+                    )
+                    val res = RootAccess.runSu(cmd, durationMs + 4000L)
                     if (res?.exitCode == 0) return ScreenActionResult(true, "root")
                 }
-                "shizuku" -> if (ShizukuManager.isReady()) {
+                "shizuku" -> if (displayId == Display.DEFAULT_DISPLAY && ShizukuManager.isReady()) {
                     val res = ShizukuManager.runProcess(arrayOf("input", "swipe", startX.toString(), startY.toString(), endX.toString(), endY.toString(), durationMs.toString()))
                     if (res.exitCode == 0) return ScreenActionResult(true, "shizuku")
                 }
-                "a11y" -> {
+                "a11y" -> if (displayId == Display.DEFAULT_DISPLAY) {
                     val a11y = MinisAccessibilityService.getInstance()
                     if (a11y != null) {
                         val path = Path().apply { moveTo(startX.toFloat(), startY.toFloat()); lineTo(endX.toFloat(), endY.toFloat()) }
@@ -1047,6 +1354,7 @@ object ScreenTool {
         screenH: Int,
         context: Context,
         backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
     ): Pair<JSONObject, ScreenActionResult> {
         val (startX, startY, endX, endY) = when (direction) {
             "up" -> arrayOf(
@@ -1080,7 +1388,7 @@ object ScreenTool {
             put("to_x", endX); put("to_y", endY)
         }
 
-        val res = performSwipe(startX, startY, endX, endY, durationMs, context, backendPref)
+        val res = performSwipe(startX, startY, endX, endY, durationMs, context, backendPref, displayId)
         return Pair(coordsJson, res)
     }
 
@@ -1116,8 +1424,12 @@ object ScreenTool {
         return true
     }
 
-    private fun findEditableNode(a11y: MinisAccessibilityService, targetCoords: QuadCoords?): AccessibilityNodeInfo? {
-        val roots = a11y.rootNodes()
+    private fun findEditableNode(
+        a11y: MinisAccessibilityService,
+        targetCoords: QuadCoords?,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): AccessibilityNodeInfo? {
+        val roots = a11y.rootNodes(displayId)
         if (roots.isEmpty()) return null
 
         // 1. If target coordinates are provided, find node under coordinates
@@ -1195,9 +1507,40 @@ object ScreenTool {
         backendPref: String,
         targetCoords: QuadCoords? = null,
         clearFirst: Boolean = false,
+        displayId: Int = Display.DEFAULT_DISPLAY,
     ): ScreenActionResult {
-        // Strategy 0: If MinisKeyboardService is active and connected, inject directly via InputConnection
-        if (com.openminis.app.ime.MinisKeyboardService.isConnected) {
+        val isVirtual = displayId > Display.DEFAULT_DISPLAY
+
+        // On the virtual display, prefer Accessibility ACTION_SET_TEXT first so we never
+        // touch the user's physical IME or clipboard.
+        if (isVirtual) {
+            val a11y = MinisAccessibilityService.getInstance()
+            if (a11y != null) {
+                val node = findEditableNode(a11y, targetCoords, displayId)
+                if (node != null) {
+                    if (clearFirst) {
+                        a11y.setNodeText(node, "")
+                        sleepQuietly(50)
+                    }
+                    if (a11y.setNodeText(node, text)) {
+                        return ScreenActionResult(true, "virtual_a11y")
+                    }
+                }
+            }
+            if (isPureAscii(text) && RootAccess.isRootGranted()) {
+                if (clearFirst) {
+                    RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", "29", "31"), 3000L)
+                    RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", "67"), 3000L)
+                    sleepQuietly(100)
+                }
+                val escaped = escapeForInputText(text)
+                val res = RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "text", escaped), 5000L)
+                if (res?.exitCode == 0) return ScreenActionResult(true, "virtual_root_text")
+            }
+        }
+
+        // Strategy 0 (physical display only): MinisKeyboardService direct InputConnection
+        if (!isVirtual && com.openminis.app.ime.MinisKeyboardService.isConnected) {
             if (clearFirst) {
                 com.openminis.app.ime.MinisKeyboardService.clearText()
                 sleepQuietly(50)
@@ -1216,31 +1559,31 @@ object ScreenTool {
             when (b) {
                 "root" -> if (RootAccess.isRootGranted()) {
                     if (clearFirst) {
-                        RootAccess.runSu("input keyevent 29 31", 3000L) // Ctrl+A
-                        RootAccess.runSu("input keyevent 67", 3000L)    // DEL
+                        RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", "29", "31"), 3000L) // Ctrl+A
+                        RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", "67"), 3000L)       // DEL
                         sleepQuietly(100)
                     }
 
                     // Primary Strategy: KEYCODE_PASTE (279) inserts directly from clipboard, bypassing IME pinyin composition
                     if (clipSet) {
-                        val pasteRes = RootAccess.runSu("input keyevent 279", 5000L)
+                        val pasteRes = RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", "279"), 5000L)
                         if (pasteRes?.exitCode == 0) return ScreenActionResult(true, "root")
                     }
 
                     // Secondary Strategy: Ctrl+V (29 + 50)
                     if (clipSet) {
-                        val ctrlV = RootAccess.runSu("input keyevent --longpress 29 50", 5000L)
+                        val ctrlV = RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", "--longpress", "29", "50"), 5000L)
                         if (ctrlV?.exitCode == 0) return ScreenActionResult(true, "root")
                     }
 
                     // Fallback Strategy: input text for pure-ASCII strings only if clipboard paste failed
                     if (isPureAscii(text)) {
                         val escaped = escapeForInputText(text)
-                        val res = RootAccess.runSu("input text $escaped", 5000L)
+                        val res = RootAccess.runSu(VirtualDisplayProtocol.buildInputCommand(displayId, "text", escaped), 5000L)
                         if (res?.exitCode == 0) return ScreenActionResult(true, "root")
                     }
                 }
-                "shizuku" -> if (ShizukuManager.isReady()) {
+                "shizuku" -> if (!isVirtual && ShizukuManager.isReady()) {
                     if (clearFirst) {
                         ShizukuManager.runProcess(arrayOf("input", "keyevent", "29", "31"))
                         ShizukuManager.runProcess(arrayOf("input", "keyevent", "67"))
@@ -1261,7 +1604,7 @@ object ScreenTool {
                 "a11y" -> {
                     val a11y = MinisAccessibilityService.getInstance()
                     if (a11y != null) {
-                        val node = findEditableNode(a11y, targetCoords)
+                        val node = findEditableNode(a11y, targetCoords, displayId)
                         if (node != null) {
                             if (clearFirst) {
                                 a11y.setNodeText(node, "")
@@ -1285,9 +1628,24 @@ object ScreenTool {
         )
     }
 
-    private fun performKey(keyStr: String, context: Context, backendPref: String): ScreenActionResult {
+    private fun performKey(
+        keyStr: String,
+        context: Context,
+        backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): ScreenActionResult {
+        val isVirtual = displayId > Display.DEFAULT_DISPLAY
         val normalizedKey = keyStr.trim().lowercase()
-        if (com.openminis.app.ime.MinisKeyboardService.isConnected) {
+        // Sending HOME or RECENTS on a headless virtual display (which has no
+        // launcher) causes Android/ColorOS to bounce focus back to Display 0.
+        if (isVirtual && (normalizedKey == "home" || normalizedKey == "recents" || normalizedKey == "app_switch")) {
+            return ScreenActionResult(
+                false,
+                "virtual_root",
+                "Key '$normalizedKey' is disabled on the hidden virtual display to prevent focus bouncing to the main screen. Use action='launch' to switch apps directly.",
+            )
+        }
+        if (!isVirtual && com.openminis.app.ime.MinisKeyboardService.isConnected) {
             when (normalizedKey) {
                 "enter" -> if (com.openminis.app.ime.MinisKeyboardService.sendKeyCode(android.view.KeyEvent.KEYCODE_ENTER)) return ScreenActionResult(true, "minis_ime")
                 "search" -> if (com.openminis.app.ime.MinisKeyboardService.sendEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)) return ScreenActionResult(true, "minis_ime")
@@ -1302,14 +1660,15 @@ object ScreenTool {
         for (b in backends) {
             when (b) {
                 "root" -> if (RootAccess.isRootGranted() && keyCode != null) {
-                    val res = RootAccess.runSu("input keyevent $keyCode", 5000L)
+                    val cmd = VirtualDisplayProtocol.buildInputCommand(displayId, "keyevent", keyCode.toString())
+                    val res = RootAccess.runSu(cmd, 5000L)
                     if (res?.exitCode == 0) return ScreenActionResult(true, "root")
                 }
-                "shizuku" -> if (ShizukuManager.isReady() && keyCode != null) {
+                "shizuku" -> if (!isVirtual && ShizukuManager.isReady() && keyCode != null) {
                     val res = ShizukuManager.runProcess(arrayOf("input", "keyevent", keyCode.toString()))
                     if (res.exitCode == 0) return ScreenActionResult(true, "shizuku")
                 }
-                "a11y" -> {
+                "a11y" -> if (!isVirtual) {
                     val a11y = MinisAccessibilityService.getInstance()
                     if (a11y != null) {
                         val handled = when (keyStr.trim().lowercase()) {
@@ -1381,10 +1740,43 @@ object ScreenTool {
         return sb.toString()
     }
 
-    fun performLaunch(appTarget: String, context: Context, backendPref: String): ScreenActionResult {
+    fun performLaunch(
+        appTarget: String,
+        context: Context,
+        backendPref: String,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): ScreenActionResult {
         val pm = context.packageManager
         val pkg = resolvePackageName(appTarget, context)
             ?: return ScreenActionResult(false, "none", "Could not resolve application package for '$appTarget'")
+
+        val isVirtual = displayId > Display.DEFAULT_DISPLAY
+        if (isVirtual && RootAccess.isRootGranted()) {
+            var component = runCatching {
+                pm.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+            }.getOrNull()
+            if (component.isNullOrBlank()) {
+                val resolved = RootAccess.runSu(
+                    "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $pkg | tail -n 1",
+                    3000L,
+                )?.stdout?.trim()
+                if (!resolved.isNullOrBlank() && resolved.contains("/") && !resolved.contains("No activity")) {
+                    component = resolved
+                }
+            }
+            val launchCmd = VirtualDisplayProtocol.buildLaunchCommand(displayId, pkg, component)
+            val res = RootAccess.runSu(launchCmd, 5000L)
+            val outText = "${res?.stdout.orEmpty()} ${res?.stderr.orEmpty()}"
+            if (res?.exitCode == 0 && !outText.contains("Error:", ignoreCase = true)) {
+                return ScreenActionResult(true, "virtual_root", resolvedPackage = pkg)
+            }
+            return ScreenActionResult(
+                false,
+                "virtual_root",
+                "Failed to launch '$pkg' on virtual display $displayId: ${outText.trim().ifEmpty { "su failed" }}",
+                resolvedPackage = pkg,
+            )
+        }
 
         val backends = resolveActionBackends(backendPref)
         for (b in backends) {
@@ -1435,6 +1827,9 @@ object ScreenTool {
         val knownAliases = mapOf(
             "微信" to "com.tencent.mm",
             "wechat" to "com.tencent.mm",
+            "deepseek" to "com.deepseek.chat",
+            "深度求索" to "com.deepseek.chat",
+            "豆包" to "com.larus.nova",
             "支付宝" to "com.eg.android.AlipayGphone",
             "alipay" to "com.eg.android.AlipayGphone",
             "qq" to "com.tencent.mobileqq",

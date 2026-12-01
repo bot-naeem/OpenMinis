@@ -226,7 +226,65 @@ data class LLMModel(
 
         val allGlm = listOf(glm53)
 
-        val allModels = allAnthropic + allGemini + allOpenAI + allOpenRouter + allXAI + allKimi + allGlm
+        // NVIDIA NIM (build.nvidia.com — OpenAI-compatible with free developer credits;
+        // full live catalog is fetched from GET /v1/models after saving).
+        val nimDeepSeekV32 = LLMModel(
+            id = "deepseek-ai/deepseek-v3.2",
+            displayName = "DeepSeek V3.2 (NIM)",
+            provider = "NVIDIA NIM",
+            contextWindow = 128_000,
+            maxOutputTokens = 16_384,
+            inputModalities = listOf("text"),
+            outputModalities = listOf("text"),
+            supportsReasoning = true,
+        )
+        val nimDeepSeekR1 = LLMModel(
+            id = "deepseek-ai/deepseek-r1",
+            displayName = "DeepSeek R1 (NIM)",
+            provider = "NVIDIA NIM",
+            contextWindow = 128_000,
+            maxOutputTokens = 16_384,
+            inputModalities = listOf("text"),
+            outputModalities = listOf("text"),
+            supportsReasoning = true,
+        )
+        val nimLlama33_70b = LLMModel(
+            id = "meta/llama-3.3-70b-instruct",
+            displayName = "Llama 3.3 70B Instruct (NIM)",
+            provider = "NVIDIA NIM",
+            contextWindow = 128_000,
+            maxOutputTokens = 8_192,
+            inputModalities = listOf("text"),
+            outputModalities = listOf("text"),
+        )
+        val nimQwen25Coder32b = LLMModel(
+            id = "qwen/qwen2.5-coder-32b-instruct",
+            displayName = "Qwen 2.5 Coder 32B (NIM)",
+            provider = "NVIDIA NIM",
+            contextWindow = 32_768,
+            maxOutputTokens = 8_192,
+            inputModalities = listOf("text"),
+            outputModalities = listOf("text"),
+        )
+        val nimNemotron70b = LLMModel(
+            id = "nvidia/llama-3.1-nemotron-70b-instruct",
+            displayName = "Nemotron 70B Instruct (NIM)",
+            provider = "NVIDIA NIM",
+            contextWindow = 128_000,
+            maxOutputTokens = 8_192,
+            inputModalities = listOf("text"),
+            outputModalities = listOf("text"),
+        )
+
+        val allNvidiaNim = listOf(
+            nimDeepSeekV32,
+            nimDeepSeekR1,
+            nimLlama33_70b,
+            nimQwen25Coder32b,
+            nimNemotron70b,
+        )
+
+        val allModels = allAnthropic + allGemini + allOpenAI + allOpenRouter + allXAI + allKimi + allGlm + allNvidiaNim
 
         /**
          * Heuristic display-name formatter for API model ids.

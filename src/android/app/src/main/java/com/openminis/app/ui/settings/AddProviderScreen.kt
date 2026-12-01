@@ -184,6 +184,7 @@ private val providerDisplayOrder = listOf(
     ProviderType.anthropic,
     ProviderType.gemini,
     ProviderType.glm,
+    ProviderType.nvidiaNim,
     ProviderType.xAI,
     ProviderType.kimiCode,
     ProviderType.openRouter,
@@ -202,6 +203,7 @@ private fun providerIcon(type: ProviderType): Pair<ImageVector, Color> = when (t
     ProviderType.anthropic -> Icons.Default.AutoAwesome to Color(0xFFAB47BC) // purple
     ProviderType.gemini -> Icons.Default.Diamond to Color(0xFF42A5F5)        // blue
     ProviderType.glm -> Icons.Default.AutoAwesome to Color(0xFF2563EB)       // royal blue
+    ProviderType.nvidiaNim -> Icons.Default.FlashOn to Color(0xFF76B900)     // NVIDIA green
     ProviderType.openRouter -> Icons.Default.AltRoute to Color(0xFF00BCD4)    // cyan
     ProviderType.xAI -> Icons.Default.FlashOn to Color(0xFFFF7043)           // orange — Grok visual cue
     // [T-kimi-oauth] Indigo — matches iOS's Kimi accent.
@@ -223,7 +225,8 @@ private fun availableCredentials(type: ProviderType): List<ProviderCredential> {
         ProviderType.anthropic,
         ProviderType.openAI -> listOf(ProviderCredential.apiKey, ProviderCredential.oauth)
         ProviderType.gemini,
-        ProviderType.glm -> listOf(ProviderCredential.apiKey)
+        ProviderType.glm,
+        ProviderType.nvidiaNim -> listOf(ProviderCredential.apiKey)
         // xAI Grok primarily targets SuperGrok / X Premium+ OAuth, but also
         // offers a plain API key path (api.x.ai). Mirror OpenAI's pattern
         // of exposing both so users on tiers without OAuth API access can
@@ -286,6 +289,7 @@ private fun ChooseProviderScreen(
                     ProviderType.anthropic -> "Anthropic / Compatible API"
                     ProviderType.gemini -> "Google Gemini"
                     ProviderType.glm -> "智谱 GLM"
+                    ProviderType.nvidiaNim -> "NVIDIA NIM"
                     ProviderType.openRouter -> "OpenRouter"
                     ProviderType.xAI -> "xAI (Grok)"
                     ProviderType.kimiCode -> "Kimi Code"
@@ -303,6 +307,7 @@ private fun ChooseProviderScreen(
                     ProviderType.anthropic -> R.string.add_provider_subtitle_anthropic
                     ProviderType.gemini -> R.string.add_provider_subtitle_gemini
                     ProviderType.glm -> R.string.add_provider_subtitle_glm
+                    ProviderType.nvidiaNim -> R.string.add_provider_subtitle_nvidia_nim
                     ProviderType.openRouter -> R.string.add_provider_subtitle_openrouter
                     ProviderType.xAI -> R.string.add_provider_subtitle_xai
                     ProviderType.kimiCode -> R.string.add_provider_subtitle_kimi
@@ -322,36 +327,6 @@ private fun ChooseProviderScreen(
                     iconColor = iconColor,
                     onClick = { onSelect(type) },
                     showDivider = index < offeredTypes.size - 1,
-                )
-            }
-        }
-
-        // [T-android-provider-voice] Voice Chat Providers — one row per voice
-        // vendor template. Tapping prefills the underlying protocol + base URL
-        // and jumps to configure (mirrors iOS voiceProviderSection).
-        val templates = com.openminis.app.data.model.VoiceProviderTemplate.all
-        val templateNotes = templates.mapNotNull { it.note }
-        SettingsSection(
-            header = stringResource(R.string.add_provider_voice_chat_providers),
-            footer = (
-                listOf(stringResource(R.string.add_provider_voice_templates_footer)) + templateNotes
-                ).joinToString("\n"),
-        ) {
-            templates.forEachIndexed { index, template ->
-                val capabilityRes = when (template.capability) {
-                    com.openminis.app.data.model.VoiceProviderTemplate.Capability.TTS ->
-                        R.string.add_provider_voice_capability_tts
-                    com.openminis.app.data.model.VoiceProviderTemplate.Capability.ASR ->
-                        R.string.add_provider_voice_capability_asr
-                    com.openminis.app.data.model.VoiceProviderTemplate.Capability.BOTH ->
-                        R.string.add_provider_voice_capability_both
-                }
-                SettingsRow(
-                    title = template.name,
-                    subtitle = stringResource(capabilityRes),
-                    icon = Icons.Outlined.GraphicEq,
-                    onClick = { onSelectVoiceTemplate(template) },
-                    showDivider = index < templates.size - 1,
                 )
             }
         }
@@ -409,6 +384,7 @@ private fun apiKeyDescription(type: ProviderType): String = when (type) {
     ProviderType.anthropic -> "Use an API key from your Anthropic account"
     ProviderType.gemini -> "Use an API key from your Google Gemini account"
     ProviderType.glm -> "Use an API key from your Zhipu AI BigModel account (open.bigmodel.cn)"
+    ProviderType.nvidiaNim -> "Use a free NVIDIA NIM API key from build.nvidia.com (nvapi-...)"
     ProviderType.openRouter -> "Use an API key from your OpenRouter account"
     ProviderType.xAI -> "Use an API key from your xAI Console (api.x.ai)"
     ProviderType.kimiCode -> "Use an API key from your Moonshot account"
@@ -430,6 +406,7 @@ private fun oauthDescription(type: ProviderType): String = when (type) {
     ProviderType.githubCopilot -> "Sign in with GitHub (requires a Copilot subscription)"
     ProviderType.openAIResponses -> "Sign in with OpenAI Codex"
     ProviderType.glm,
+    ProviderType.nvidiaNim,
     ProviderType.antigravity,
     ProviderType.unsupported -> "This provider type is not supported on Android"
 }
@@ -481,7 +458,11 @@ private fun ConfigureProviderScreen(
     var customBaseURL by remember {
         mutableStateOf(
             voiceTemplate?.baseURL
-                ?: if (providerType == ProviderType.glm) "https://open.bigmodel.cn/api/paas/v4" else ""
+                ?: when (providerType) {
+                    ProviderType.glm -> "https://open.bigmodel.cn/api/paas/v4"
+                    ProviderType.nvidiaNim -> "https://integrate.api.nvidia.com/v1"
+                    else -> ""
+                }
         )
     }
 
@@ -561,6 +542,7 @@ private fun ColumnScope.ApiKeyConfigSection(
         ProviderType.openAI -> "sk-..."
         ProviderType.gemini -> "Gemini API Key..."
         ProviderType.glm -> "智谱 API Key (open.bigmodel.cn)..."
+        ProviderType.nvidiaNim -> "nvapi-..."
         ProviderType.openRouter -> "sk-or-..."
         ProviderType.xAI -> "xai-..."
         ProviderType.kimiCode -> "sk-..."
@@ -599,6 +581,7 @@ private fun ColumnScope.ApiKeyConfigSection(
         val defaultUrl = when (providerType) {
             ProviderType.gemini -> "https://generativelanguage.googleapis.com/v1beta"
             ProviderType.glm -> "https://open.bigmodel.cn/api/paas/v4"
+            ProviderType.nvidiaNim -> "https://integrate.api.nvidia.com/v1"
             ProviderType.anthropic -> "https://api.anthropic.com"
             ProviderType.openAI -> "https://api.openai.com"
             else -> "https://api.example.com"
@@ -746,6 +729,7 @@ private fun ColumnScope.OAuthConfigSection(
         ProviderType.xAI -> "Sign in with xAI"
         ProviderType.kimiCode -> "Sign in with Kimi Code"
         ProviderType.glm -> "Sign in with Zhipu"
+        ProviderType.nvidiaNim -> "Sign in with NVIDIA"
         ProviderType.githubCopilot -> "Sign in with GitHub"
         ProviderType.openAIResponses -> "Sign in with OpenAI"
         ProviderType.antigravity,
@@ -1045,6 +1029,7 @@ private fun ColumnScope.OAuthConfigSection(
         val defaultUrl = when (providerType) {
             ProviderType.gemini -> "https://generativelanguage.googleapis.com/v1beta"
             ProviderType.glm -> "https://open.bigmodel.cn/api/paas/v4"
+            ProviderType.nvidiaNim -> "https://integrate.api.nvidia.com/v1"
             ProviderType.anthropic -> "https://api.anthropic.com"
             ProviderType.openAI -> "https://api.openai.com"
             ProviderType.openRouter -> "https://openrouter.ai/api/v1"

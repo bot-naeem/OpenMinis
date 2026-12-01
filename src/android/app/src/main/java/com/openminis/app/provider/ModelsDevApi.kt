@@ -31,6 +31,7 @@ object ModelsDevApi {
         "Google" to listOf("google", "google-vertex"),
         "OpenAI" to listOf("openai"),
         "OpenRouter" to listOf("openrouter"),
+        "NVIDIA NIM" to listOf("nvidia"),
         "Antigravity" to emptyList(), // Custom proxy, no public models.dev entry
     )
 

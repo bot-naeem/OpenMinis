@@ -3329,7 +3329,7 @@ class ChatViewModel(
             )
             return
         }
-        val newLevel = if (_thinkingLevel.value.isEnabled) ThinkingLevel.OFF else ThinkingLevel.MEDIUM
+        val newLevel = if (_thinkingLevel.value.isEnabled) ThinkingLevel.OFF else currentModelMaxThinkingLevel
         _thinkingLevel.value = newLevel
         persistThinkingOverride(newLevel)
         appendSystemInfo(
@@ -6394,6 +6394,13 @@ class ChatViewModel(
                     // newest-provider/newest-text-model. Was firstOrNull().
                     applyNewChatDefaultModel()
                 }
+                // Default new chats to the current model's highest thinking level
+                // unless the bound group explicitly configured a default level.
+                val groupHasExplicitDefault = _selectedGroupId.value
+                    ?.let { providerRepository.group(it)?.defaultThinkingLevel } != null
+                if (!groupHasExplicitDefault && currentModelSupportsReasoning) {
+                    _thinkingLevel.value = currentModelMaxThinkingLevel
+                }
                 return@launch
             }
 
@@ -6438,15 +6445,18 @@ class ChatViewModel(
             // same inheritance rather than this being a delegate-only special
             // case.
             if (persistedThinking == null) {
-                _selectedGroupId.value?.let { gid ->
-                    providerRepository.group(gid)?.defaultThinkingLevel?.let { level ->
-                        AppLogger.info(
-                            TAG,
-                            "[Thinking] session ${sessionId.take(8)} had no override — " +
-                                "inheriting group default $level",
-                        )
-                        _thinkingLevel.value = level
-                    }
+                val groupDefault = _selectedGroupId.value?.let { gid ->
+                    providerRepository.group(gid)?.defaultThinkingLevel
+                }
+                if (groupDefault != null) {
+                    AppLogger.info(
+                        TAG,
+                        "[Thinking] session ${sessionId.take(8)} had no override — " +
+                            "inheriting group default $groupDefault",
+                    )
+                    _thinkingLevel.value = groupDefault
+                } else if (currentModelSupportsReasoning) {
+                    _thinkingLevel.value = currentModelMaxThinkingLevel
                 }
             }
 

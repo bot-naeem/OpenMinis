@@ -627,44 +627,6 @@ fun ChatScreen(
     val providerName by viewModel.providerName.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // [T-android-voice-panel] Shared 3-stage RECORD_AUDIO permission flow
-    // (system dialog → post-DENY poll → in-app settings gate). Extracted from
-    // the mic button's triggerVoiceInput so the inline voice panel can request
-    // the same way. Returns true when granted.
-    val ensureMicPermissionFlow: suspend () -> Boolean = ensure@{
-        val perm = android.Manifest.permission.RECORD_AUDIO
-        val hasPerm: () -> Boolean = {
-            androidx.core.content.ContextCompat.checkSelfPermission(context, perm) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        if (hasPerm()) return@ensure true
-        var result = com.openminis.app.offload.OffloadPermissionManager
-            .requestAndroidPermission(listOf(perm))
-        if (result == com.openminis.app.offload.OffloadPermissionManager
-                .AndroidPermissionResult.DENIED &&
-            com.openminis.app.offload.OffloadPermissionManager.pollForPermissionGrant(hasPerm)
-        ) {
-            result = com.openminis.app.offload.OffloadPermissionManager
-                .AndroidPermissionResult.GRANTED
-        }
-        if (result == com.openminis.app.offload.OffloadPermissionManager
-                .AndroidPermissionResult.DENIED
-        ) {
-            result = com.openminis.app.offload.OffloadPermissionManager.requestSettingsGate(
-                com.openminis.app.offload.OffloadPermissionManager.SettingsGateRequest(
-                    id = perm,
-                    title = context.getString(R.string.mic_permission_title),
-                    message = context.getString(R.string.mic_permission_message),
-                    settingsAction = android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    requiresPackageUri = true,
-                    positiveLabel = context.getString(R.string.mic_permission_open_settings),
-                    negativeLabel = context.getString(R.string.mic_permission_cancel),
-                ),
-                check = hasPerm,
-            )
-        }
-        result == com.openminis.app.offload.OffloadPermissionManager.AndroidPermissionResult.GRANTED
-    }
     // Hoisted to ChatViewModel so it survives ChatScreen disposal/recomposition
     // across forward navigation (file preview, env vars, etc.); see
     // ChatViewModel.listState for the why.

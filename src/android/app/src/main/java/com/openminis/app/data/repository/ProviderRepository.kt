@@ -2715,6 +2715,12 @@ class ProviderRepository(private val context: Context) {
                         customUserAgent = instance.customUserAgent,
                     ).map { it.copy(provider = "GLM") }
                         .ifEmpty { LLMModel.allGlm }
+                    ProviderType.nvidiaNim -> OpenAIModelsApi.fetchModels(
+                        apiKey,
+                        baseURL ?: "https://integrate.api.nvidia.com/v1",
+                        customUserAgent = instance.customUserAgent,
+                    ).map { it.copy(provider = "NVIDIA NIM") }
+                        .ifEmpty { LLMModel.allNvidiaNim }
                     // [T-copilot-provider] Copilot's own /models, not the
                     // OpenAI-compatible helper: the call needs the short-lived
                     // session token plus the editor-identity headers, and the
@@ -3039,6 +3045,7 @@ class ProviderRepository(private val context: Context) {
             ProviderType.xAI -> "https://api.x.ai/v1"
             ProviderType.kimiCode -> "${com.openminis.app.auth.KimiDeviceFlow.CODING_API_BASE}/v1"
             ProviderType.glm -> "https://open.bigmodel.cn/api/paas/v4"
+            ProviderType.nvidiaNim -> "https://integrate.api.nvidia.com/v1"
             // [T-copilot-provider] No /v1 suffix — Copilot serves
             // /chat/completions and /models straight off the API root.
             ProviderType.githubCopilot -> com.openminis.app.auth.CopilotDeviceFlow.API_BASE

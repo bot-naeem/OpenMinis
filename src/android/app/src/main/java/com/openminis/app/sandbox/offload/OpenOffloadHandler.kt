@@ -60,7 +60,20 @@ class OpenOffloadHandler(private val context: Context) : NativeOffloadHandler {
             }
             val resolved = intent.resolveActivity(context.packageManager)
             Log.d(TAG, "startActivity url='$url' action=${intent.action} resolved=${resolved?.flattenToShortString()}")
-            context.startActivity(intent)
+            val vdId = com.openminis.app.display.VirtualDisplayManager.activeDisplayId()
+            if (vdId > 0 && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val escapedUrl = url.replace("'", "'\\''")
+                val amRes = com.openminis.app.sandbox.RootAccess.runSu(
+                    "am start --user 0 --display $vdId -f 0x18000000 -a android.intent.action.VIEW -d '$escapedUrl'",
+                    5000L,
+                )
+                if (amRes?.exitCode != 0) {
+                    val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(vdId)
+                    context.startActivity(intent, opts.toBundle())
+                }
+            } else {
+                context.startActivity(intent)
+            }
             NativeOffloadResult(0, OffloadOutput.formatBody("Opened: $url", args) + "\n")
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "no handler for '$url'")

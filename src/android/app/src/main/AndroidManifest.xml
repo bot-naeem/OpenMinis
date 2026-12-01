@@ -198,7 +198,7 @@
         <activity
             android:name=".MainActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
-            android:screenOrientation="user"
+            android:screenOrientation="portrait"
             android:exported="true"
             android:launchMode="singleTask"
             android:resizeableActivity="true"

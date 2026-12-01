@@ -2100,4 +2100,17 @@
     <string name="rootfs_dns_saved">已儲存並生效</string>
     <string name="rootfs_dns_effective_system">目前生效：系統 DNS</string>
     <string name="rootfs_dns_effective_custom">目前生效：%1$s</string>
+
+    <!-- 背景虛擬副螢幕（Root 驅動的背景隔離螢幕） -->
+    <string name="vdisplay_setting_title">背景虛擬副螢幕（Root）</string>
+    <string name="vdisplay_setting_sub">在隱藏虛擬副螢幕中操作 App，不佔用主螢幕也不接管主螢幕輸入法。</string>
+    <string name="vdisplay_auto_preview_title">自動顯示即時預覽小窗</string>
+    <string name="vdisplay_auto_preview_sub">虛擬副螢幕執行時自動彈出可拖曳、可點擊的畫中畫預覽視窗。</string>
+    <string name="vdisplay_show_preview">顯示副螢幕即時預覽</string>
+    <string name="vdisplay_hide_preview">隱藏副螢幕即時預覽</string>
+    <string name="vdisplay_active_status">執行中 · 副螢幕 #%1$d（%2$d×%3$d）</string>
+    <string name="vdisplay_preview_title">背景副螢幕</string>
+    <string name="vdisplay_preview_title_id">副螢幕 #%1$d</string>
+    <string name="vdisplay_preview_waiting">等待畫面…</string>
+    <string name="add_provider_subtitle_nvidia_nim">build.nvidia.com · 免費開發者額度（DeepSeek、Llama、Qwen 等）</string>
 </resources>

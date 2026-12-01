@@ -2187,4 +2187,17 @@
     <string name="perm_section_sandbox_browser_footer">提供独立的后台无痕浏览器环境，用于检索数据与网页交互，不干扰日常主浏览器。</string>
     <string name="perm_browser_use_title">沙盒浏览器工具</string>
     <string name="perm_browser_use_sub">为 Agent 提供专用的网页渲染、DOM 树提取与脚本执行工具。</string>
+
+    <!-- 后台虚拟副屏（Root 驱动的后台隔离屏幕） -->
+    <string name="vdisplay_setting_title">后台虚拟副屏（Root）</string>
+    <string name="vdisplay_setting_sub">在隐藏虚拟副屏中操作 App，不占用主屏幕也不接管主屏输入法。</string>
+    <string name="vdisplay_auto_preview_title">自动显示实时预览小窗</string>
+    <string name="vdisplay_auto_preview_sub">虚拟副屏运行时自动弹出可拖动、可点击的画中画预览窗口。</string>
+    <string name="vdisplay_show_preview">显示副屏实时预览</string>
+    <string name="vdisplay_hide_preview">隐藏副屏实时预览</string>
+    <string name="vdisplay_active_status">运行中 · 副屏 #%1$d（%2$d×%3$d）</string>
+    <string name="vdisplay_preview_title">后台副屏</string>
+    <string name="vdisplay_preview_title_id">副屏 #%1$d</string>
+    <string name="vdisplay_preview_waiting">等待画面…</string>
+    <string name="add_provider_subtitle_nvidia_nim">build.nvidia.com · 免费开发者额度（DeepSeek、Llama、Qwen 等）</string>
 </resources>

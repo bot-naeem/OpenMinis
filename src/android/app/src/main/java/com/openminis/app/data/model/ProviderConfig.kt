@@ -23,6 +23,7 @@ enum class ProviderType(val displayName: String) {
     // name-based (ProviderCredential.valueOf), so appending is migration-safe.
     kimiCode("Kimi Code"),
     glm("智谱 GLM"),
+    nvidiaNim("NVIDIA NIM"),
 
     /**
      * [T-copilot-provider] GitHub Copilot via device-flow OAuth. Chat is
@@ -87,7 +88,7 @@ enum class ProviderType(val displayName: String) {
         get() = when (this) {
             // openAIResponses included: it routes through the OpenAI provider
             // with the Responses endpoint forced on.
-            anthropic, gemini, openAI, openRouter, xAI, kimiCode, glm, openAIResponses,
+            anthropic, gemini, openAI, openRouter, xAI, kimiCode, glm, nvidiaNim, openAIResponses,
             githubCopilot -> true
             antigravity, unsupported -> false
         }
@@ -101,6 +102,7 @@ enum class ProviderType(val displayName: String) {
             xAI -> LLMModel.allXAI
             kimiCode -> LLMModel.allKimi
             glm -> LLMModel.allGlm
+            nvidiaNim -> LLMModel.allNvidiaNim
             // No built-in catalog for the decode-only types; models restored
             // alongside the instance still appear as custom entries.
             // [T-copilot-provider] Copilot's catalog is fetched live from

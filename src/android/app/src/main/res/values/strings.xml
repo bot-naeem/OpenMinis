@@ -2389,4 +2389,17 @@
     <string name="perm_section_sandbox_browser_footer">Isolated background web browser for scraping, DOM queries, and login flows without touching your main browser.</string>
     <string name="perm_browser_use_title">Sandbox Browser Tool</string>
     <string name="perm_browser_use_sub">Enable browser_use tool for web exploration and automated browsing tasks.</string>
+
+    <!-- Hidden Virtual Display (Root background screen automation) -->
+    <string name="vdisplay_setting_title">Hidden Virtual Display (Root)</string>
+    <string name="vdisplay_setting_sub">Run apps on a background virtual screen without occupying your main display or keyboard.</string>
+    <string name="vdisplay_auto_preview_title">Live Preview Window</string>
+    <string name="vdisplay_auto_preview_sub">Automatically show a draggable mini preview while the virtual display is active.</string>
+    <string name="vdisplay_show_preview">Show Live Preview</string>
+    <string name="vdisplay_hide_preview">Hide Live Preview</string>
+    <string name="vdisplay_active_status">Running · Display #%1$d (%2$d×%3$d)</string>
+    <string name="vdisplay_preview_title">Virtual Screen</string>
+    <string name="vdisplay_preview_title_id">Display #%1$d</string>
+    <string name="vdisplay_preview_waiting">Waiting for frame…</string>
+    <string name="add_provider_subtitle_nvidia_nim">build.nvidia.com · Free developer credits (DeepSeek, Llama, Qwen, Nemotron)</string>
 </resources>

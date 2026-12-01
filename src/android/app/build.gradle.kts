@@ -31,11 +31,11 @@ android {
     // Android 16 behavior changes; the Live Updates path is runtime-gated on
     // Build.VERSION.SDK_INT >= 36 (see DynamicIslandSupport / AgentForegroundService).
     compileSdk = 36
-    // Pinned to an NDK r28 already present on the build machine: 28.0.12433566
-    // is the same r28 line as 28.2.13676358 (same Clang 19, same ABI), so the
+    // Pinned to an NDK r28 already present on the build machine (28.2.13676358,
+    // same Clang 19 / r28 line as the previously-pinned 28.0.12433566), so the
     // native targets build identically without every machine having to
     // download a separate 1GB+ NDK first.
-    ndkVersion = "28.0.12433566"
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.openminis.app"
@@ -344,6 +344,9 @@ dependencies {
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // On-device offline Chinese + Latin OCR (bundled model, no GMS required)
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // T283: ACRA — local crash report capture. acra-core only (no http
     // sender, no network permission). CrashFileSender writes reports to

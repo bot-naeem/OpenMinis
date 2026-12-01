@@ -541,9 +541,6 @@ object SessionActivityTracker {
         // [T-android-overlay-multitask] Register the capsule slot first so the
         // "① of N" indicator counts this run even if it produces no tool call.
         upsertTask(sessionId, sessionTitle)
-        appContext?.let { ctx ->
-            com.openminis.app.ui.overlay.AgentInterventionOverlayManager.show(ctx, sessionId)
-        }
         val wasIdle = !shouldRunService()
         // [T-android-live-update-completed] Capture BEFORE mutating: a run
         // "begins" only on the empty → non-empty edge. A second concurrent
@@ -599,7 +596,7 @@ object SessionActivityTracker {
             com.openminis.app.ime.ImeManager.release(ctx, sessionId)
             com.openminis.app.notification.HeadsUpNotificationManager.release(ctx, sessionId)
             com.openminis.app.ui.aurora.AuroraGlowManager.release(ctx, sessionId)
-            com.openminis.app.ui.overlay.AgentInterventionOverlayManager.release(sessionId)
+            com.openminis.app.display.VirtualDisplayManager.release(sessionId)
         }
 
         if (_activeSessions.value.isEmpty()) {

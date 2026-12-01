@@ -1,6 +1,7 @@
 package com.openminis.app.ui.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -8,7 +9,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.openminis.app.R
+import com.openminis.app.display.VirtualDisplayManager
 import com.openminis.app.tools.AgentToolSwitch
+import com.openminis.app.ui.overlay.VirtualDisplayPreviewOverlay
 
 /**
  * [T-tools-granular-switches] Settings › Agent Runtime › Tools — port of iOS
@@ -32,6 +35,14 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
     var screenEnabled by remember {
         mutableStateOf(AgentToolSwitch.SCREEN.isEnabled(context))
     }
+    var virtualDisplayEnabled by remember {
+        mutableStateOf(VirtualDisplayManager.isEnabled(context))
+    }
+    var autoPreviewEnabled by remember {
+        mutableStateOf(VirtualDisplayManager.isAutoPreviewEnabled(context))
+    }
+    val vDisplaySnap by VirtualDisplayManager.snapshot.collectAsState()
+    val previewShowing by VirtualDisplayPreviewOverlay.isShowing.collectAsState()
     // [T-skill-learning-loop] Authoring only: the skills themselves stay in the
     // prompt when this is off.
     var skillEnabled by remember {
@@ -47,8 +58,50 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
                     screenEnabled = it
                     AgentToolSwitch.SCREEN.setEnabled(context, it)
                 },
-                showDivider = false,
+                showDivider = screenEnabled,
             )
+            if (screenEnabled) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.vdisplay_setting_title),
+                    subtitle = stringResource(R.string.vdisplay_setting_sub),
+                    checked = virtualDisplayEnabled,
+                    onCheckedChange = {
+                        virtualDisplayEnabled = it
+                        VirtualDisplayManager.setEnabled(context, it)
+                    },
+                    showDivider = virtualDisplayEnabled,
+                )
+                if (virtualDisplayEnabled) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.vdisplay_auto_preview_title),
+                        subtitle = stringResource(R.string.vdisplay_auto_preview_sub),
+                        checked = autoPreviewEnabled,
+                        onCheckedChange = {
+                            autoPreviewEnabled = it
+                            VirtualDisplayManager.setAutoPreviewEnabled(context, it)
+                        },
+                        showDivider = vDisplaySnap.active,
+                    )
+                    if (vDisplaySnap.active) {
+                        SettingsRow(
+                            title = if (previewShowing) {
+                                stringResource(R.string.vdisplay_hide_preview)
+                            } else {
+                                stringResource(R.string.vdisplay_show_preview)
+                            },
+                            subtitle = stringResource(
+                                R.string.vdisplay_active_status,
+                                vDisplaySnap.displayId,
+                                vDisplaySnap.width,
+                                vDisplaySnap.height,
+                            ),
+                            onClick = { VirtualDisplayPreviewOverlay.toggle(context) },
+                            showChevron = false,
+                            showDivider = false,
+                        )
+                    }
+                }
+            }
         }
         SettingsSection(footer = stringResource(R.string.agent_tools_browser_footer)) {
             SettingsSwitchRow(
