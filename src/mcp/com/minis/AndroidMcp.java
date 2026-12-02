@@ -1,7 +1,12 @@
 package com.minis;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.os.Looper;
+import android.system.Os;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -10,6 +15,8 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -21,11 +28,13 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Ultra-minimal headless Android Main-Screen MCP Server (Streamable HTTP JSON-RPC 2.0).
- * Zero VirtualDisplay, zero hidden APIs, zero third-party dependencies.
+ * Supports UTF-8 Chinese/English input (via UID 1000 ClipboardManager + KEYCODE_PASTE),
+ * exact UI coordinate extraction (via uiautomator dump), JPEG screenshots, and reliable sleep.
  *
  * Launch on rooted Android:
  *   CLASSPATH=/data/local/minis/android-mcp.jar app_process /system/bin com.minis.AndroidMcp 8765
@@ -36,9 +45,16 @@ public final class AndroidMcp {
             "(^|[;&|\\s])(rm\\s+-[a-zA-Z]*r[a-zA-Z]*f\\s+/(\\s|$|\\*)|mkfs|dd\\s+.*of=/dev/block|reboot|shutdown|poweroff|flash_image|fastboot)(\\s|$|;|\\|)",
             Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern NODE_PATTERN = Pattern.compile("<node\\s+([^>]+?)/?>");
+    private static final Pattern BOUNDS_PATTERN = Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]");
+
     private static final String SESSION_ID = UUID.randomUUID().toString();
 
     public static void main(String[] args) throws Exception {
+        if (args.length >= 2 && "--set-clip".equals(args[0])) {
+            setClipboardUid1000(new String(Base64.decode(args[1], Base64.DEFAULT), StandardCharsets.UTF_8));
+            return;
+        }
         int port = args.length >= 1 ? Integer.parseInt(args[0]) : 8765;
         ExecutorService pool = Executors.newCachedThreadPool();
         ServerSocket server = new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
@@ -46,6 +62,27 @@ public final class AndroidMcp {
         while (true) {
             Socket client = server.accept();
             pool.execute(() -> handleHttp(client));
+        }
+    }
+
+    /** Drops to UID 1000 so ActivityThread.systemMain().getSystemContext() can write system clipboard (UTF-8). */
+    private static void setClipboardUid1000(String text) {
+        try {
+            try {
+                Os.setgid(1000);
+                Os.setuid(1000);
+            } catch (Throwable ignored) {}
+            Looper.prepareMainLooper();
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object at = atCls.getMethod("systemMain").invoke(null);
+            Context sysCtx = (Context) atCls.getMethod("getSystemContext").invoke(at);
+            ClipboardManager cm = (ClipboardManager) sysCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("minis", text));
+            System.out.println("CLIP_OK");
+            System.exit(0);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            System.exit(1);
         }
     }
 
@@ -72,7 +109,7 @@ public final class AndroidMcp {
             }
 
             if ("GET".equals(method) && "/health".equals(path)) {
-                writeHttp(out, 200, "OK", "{\"ok\":true,\"mode\":\"main_screen\"}");
+                writeHttp(out, 200, "OK", "{\"ok\":true,\"mode\":\"main_screen\",\"version\":\"2.1.0\"}");
                 return;
             }
             if ("DELETE".equals(method) && "/mcp".equals(path)) {
@@ -111,7 +148,7 @@ public final class AndroidMcp {
                                 .put("capabilities", new JSONObject().put("tools", new JSONObject()))
                                 .put("serverInfo", new JSONObject()
                                         .put("name", "minis-android")
-                                        .put("version", "2.0.0")));
+                                        .put("version", "2.1.0")));
                         break;
                     case "ping":
                         resp.put("result", new JSONObject());
@@ -189,11 +226,15 @@ public final class AndroidMcp {
                     Thread.sleep(600);
                     break;
                 case "type": {
-                    String text = optStrFlex(args, "text", "").replace("'", "'\\''").replace(" ", "%s");
-                    msg = execText("input text '" + text + "'", 5);
-                    Thread.sleep(400);
+                    String text = optStrFlex(args, "text", "");
+                    msg = typeUtf8ViaClipboard(text);
+                    Thread.sleep(500);
                     break;
                 }
+                case "ui_tree":
+                    msg = dumpUiTree();
+                    needShot = false;
+                    break;
                 case "back":
                     msg = execText("input keyevent 4", 5);
                     Thread.sleep(500);
@@ -207,7 +248,7 @@ public final class AndroidMcp {
                     Thread.sleep(500);
                     break;
                 case "sleep":
-                    msg = execText("input keyevent 223", 5);
+                    msg = turnScreenOff();
                     needShot = false;
                     break;
                 case "screenshot":
@@ -232,12 +273,99 @@ public final class AndroidMcp {
         return new JSONObject().put("content", content).put("isError", isError);
     }
 
+    /** Sets UTF-8 text into Android clipboard via UID 1000 helper, then sends KEYCODE_PASTE (279). */
+    private static String typeUtf8ViaClipboard(String text) {
+        if (text == null || text.isEmpty()) return "text is empty";
+        String cp = System.getProperty("java.class.path");
+        String b64 = Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        String clipRes = execText("CLASSPATH=" + cp + " app_process /system/bin "
+                + AndroidMcp.class.getName() + " --set-clip " + b64, 8);
+        if (!clipRes.contains("CLIP_OK")) {
+            return "Clipboard write failed: " + clipRes;
+        }
+        String pasteRes = execText("input keyevent 279", 5);
+        return "Pasted UTF-8 text (" + text.length() + " chars): " + pasteRes;
+    }
+
+    /** Dumps current UI hierarchy via uiautomator and extracts compact [class/text/desc @ (cx,cy)] lines. */
+    private static String dumpUiTree() {
+        String dumpRes = execText("uiautomator dump /data/local/tmp/ui.xml", 10);
+        File f = new File("/data/local/tmp/ui.xml");
+        if (!f.exists()) return "uiautomator dump failed: " + dumpRes;
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] data = new byte[(int) Math.min(f.length(), 512_000)];
+            int n = fis.read(data);
+            if (n <= 0) return "ui.xml empty";
+            String xml = new String(data, 0, n, StandardCharsets.UTF_8);
+            StringBuilder sb = new StringBuilder();
+            Matcher m = NODE_PATTERN.matcher(xml);
+            int count = 0;
+            while (m.find() && count < 120) {
+                String attrs = m.group(1);
+                String text = xmlAttr(attrs, "text");
+                String desc = xmlAttr(attrs, "content-desc");
+                String cls = xmlAttr(attrs, "class");
+                String id = xmlAttr(attrs, "resource-id");
+                boolean clickable = "true".equals(xmlAttr(attrs, "clickable"));
+                boolean editable = cls.contains("EditText");
+                if (text.isEmpty() && desc.isEmpty() && !editable && !(clickable && !id.isEmpty())) continue;
+
+                String bounds = xmlAttr(attrs, "bounds");
+                Matcher bm = BOUNDS_PATTERN.matcher(bounds);
+                if (!bm.find()) continue;
+                int x1 = Integer.parseInt(bm.group(1)), y1 = Integer.parseInt(bm.group(2));
+                int x2 = Integer.parseInt(bm.group(3)), y2 = Integer.parseInt(bm.group(4));
+                if (x2 <= x1 || y2 <= y1) continue;
+                int cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+
+                String shortCls = cls.contains(".") ? cls.substring(cls.lastIndexOf('.') + 1) : cls;
+                String shortId = id.contains("/") ? id.substring(id.lastIndexOf('/') + 1) : id;
+                sb.append('[').append(shortCls).append(']');
+                if (!text.isEmpty()) sb.append(" \"").append(text).append('"');
+                if (!desc.isEmpty() && !desc.equals(text)) sb.append(" desc=\"").append(desc).append('"');
+                if (!shortId.isEmpty()) sb.append(" id=").append(shortId);
+                if (clickable) sb.append(" clickable");
+                sb.append(" @ (").append(cx).append(',').append(cy).append(")\n");
+                count++;
+            }
+            return sb.length() > 0 ? sb.toString().trim() : "(no interactive UI nodes found)";
+        } catch (Throwable t) {
+            return "Failed to parse ui.xml: " + t.getMessage();
+        }
+    }
+
+    private static String xmlAttr(String attrs, String name) {
+        String key = name + "=\"";
+        int idx = attrs.indexOf(key);
+        if (idx < 0) return "";
+        int start = idx + key.length();
+        int end = attrs.indexOf('"', start);
+        if (end < 0) return "";
+        return attrs.substring(start, end)
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">");
+    }
+
     private static void ensureScreenOn() {
         String wake = execText("dumpsys power | grep -m1 mWakefulness=", 3);
         if (!wake.contains("Awake")) {
             execText("input keyevent 224 && wm dismiss-keyguard && settings put system screen_brightness 1", 5);
             try { Thread.sleep(400); } catch (InterruptedException ignored) {}
         }
+    }
+
+    private static String turnScreenOff() {
+        execText("input keyevent 223", 5);
+        try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+        String wake = execText("dumpsys power | grep -m1 mWakefulness=", 3);
+        if (wake.contains("Awake")) {
+            execText("input keyevent 26", 5);
+            try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+            wake = execText("dumpsys power | grep -m1 mWakefulness=", 3);
+        }
+        return "Screen off (" + wake.trim() + ")";
     }
 
     private static String captureJpegBase64() {
@@ -301,18 +429,18 @@ public final class AndroidMcp {
         JSONArray tools = new JSONArray();
         tools.put(new JSONObject()
                 .put("name", "android_screen")
-                .put("description", "Operate the Android main screen (auto-wakes at min brightness, returns JPEG screenshot; call sleep when done)")
+                .put("description", "Operate the Android main screen (UTF-8 Chinese/English type via clipboard paste, exact UI coordinates via ui_tree, JPEG screenshot, auto-wake & sleep)")
                 .put("inputSchema", new JSONObject()
                         .put("type", "object")
                         .put("properties", new JSONObject()
-                                .put("action", prop("string", "launch|screenshot|tap|swipe|type|back|home|enter|sleep"))
+                                .put("action", prop("string", "launch|screenshot|ui_tree|tap|swipe|type|back|home|enter|sleep"))
                                 .put("package_name", prop("string", "Android package name for launch"))
-                                .put("x", prop("integer", "Screen X coordinate (physical px from wm size)"))
-                                .put("y", prop("integer", "Screen Y coordinate (physical px from wm size)"))
+                                .put("x", prop("integer", "Screen X coordinate (physical px from wm size or ui_tree)"))
+                                .put("y", prop("integer", "Screen Y coordinate (physical px from wm size or ui_tree)"))
                                 .put("to_x", prop("integer", "Swipe target X"))
                                 .put("to_y", prop("integer", "Swipe target Y"))
                                 .put("duration_ms", prop("integer", "Swipe duration ms"))
-                                .put("text", prop("string", "ASCII text to type")))
+                                .put("text", prop("string", "UTF-8 text (Chinese/English/emoji) to paste into focused input")))
                         .put("required", new JSONArray().put("action"))));
 
         tools.put(new JSONObject()
