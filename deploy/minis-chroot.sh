@@ -69,6 +69,15 @@ start_debian_services() {
     echo "[minis] Debian sshd running (port 2222)"
 
     chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        /bin/sh -c '
+            if [ -x /usr/bin/phtunnel ] && ! pgrep -x phtunnel >/dev/null 2>&1; then
+                mkdir -p /var/log/phddns
+                nohup /usr/bin/phtunnel -l /var/log/phddns/phtunnel.log -c /etc/phtunnel.json -r -i 11431 -k 9bb2a2e255c5fd80 -e "client-ua:HSKEMD/5.1.0/Raspi/20060501;vendor:Oray" </dev/null >/dev/null 2>&1 &
+                echo "[minis] phtunnel (Oray) started"
+            fi
+        '
+
+    chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         /bin/su - agent -c "
         [ -f \"\$HOME/.config/opencode/.env\" ] && . \"\$HOME/.config/opencode/.env\"
         export PATH=\"\$HOME/.opencode/bin:\$PATH\"
