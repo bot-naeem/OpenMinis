@@ -8,6 +8,7 @@ MINIS_DIR="/data/local/minis"
 ROOTFS="/data/local/linux/rootfs"
 MCP_JAR="$MINIS_DIR/android-mcp.jar"
 MCP_PORT="8765"
+MCP_TOKEN="121300"
 MCP_PID="$MINIS_DIR/android-mcp.pid"
 MCP_LOG="$MINIS_DIR/android-mcp.log"
 OPENCODE_PORT="4096"
@@ -48,7 +49,7 @@ start_mcp() {
         return 0
     fi
     [ -f "$MCP_JAR" ] || { echo "ERROR: $MCP_JAR not found"; exit 1; }
-    nohup env CLASSPATH="$MCP_JAR" app_process /system/bin com.minis.AndroidMcp "$MCP_PORT" >"$MCP_LOG" 2>&1 &
+    nohup env CLASSPATH="$MCP_JAR" MCP_TOKEN="$MCP_TOKEN" app_process /system/bin com.minis.AndroidMcp "$MCP_PORT" "$MCP_TOKEN" >"$MCP_LOG" 2>&1 &
     echo $! > "$MCP_PID"
     sleep 1
     echo "[minis] android-mcp started on http://127.0.0.1:$MCP_PORT/mcp (pid $(cat "$MCP_PID"))"

@@ -49,6 +49,7 @@ public final class AndroidMcp {
     private static final Pattern BOUNDS_PATTERN = Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]");
 
     private static final String SESSION_ID = UUID.randomUUID().toString();
+    private static String authToken = "";
 
     public static void main(String[] args) throws Exception {
         if (args.length >= 2 && "--set-clip".equals(args[0])) {
@@ -56,9 +57,11 @@ public final class AndroidMcp {
             return;
         }
         int port = args.length >= 1 ? Integer.parseInt(args[0]) : 8765;
+        authToken = args.length >= 2 ? args[1] : System.getenv("MCP_TOKEN");
+        if (authToken == null) authToken = "";
         ExecutorService pool = Executors.newCachedThreadPool();
         ServerSocket server = new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
-        System.out.println("[minis-mcp] listening on http://127.0.0.1:" + port + "/mcp");
+        System.out.println("[minis-mcp] listening on http://127.0.0.1:" + port + "/mcp (auth=" + (!authToken.isEmpty()) + ")");
         while (true) {
             Socket client = server.accept();
             pool.execute(() -> handleHttp(client));
@@ -97,19 +100,33 @@ public final class AndroidMcp {
             String[] parts = reqLine.split(" ");
             if (parts.length < 2) return;
             String method = parts[0];
-            String path = parts[1].split("\\?")[0];
+            String rawUri = parts[1];
+            String path = rawUri.split("\\?")[0];
+            String query = rawUri.contains("?") ? rawUri.substring(rawUri.indexOf('?') + 1) : "";
 
             int contentLength = 0;
+            String authHeader = "";
             String header;
             while ((header = readLine(in)) != null && !header.isEmpty()) {
                 int colon = header.indexOf(':');
-                if (colon > 0 && header.substring(0, colon).trim().equalsIgnoreCase("Content-Length")) {
-                    contentLength = Integer.parseInt(header.substring(colon + 1).trim());
+                if (colon > 0) {
+                    String hk = header.substring(0, colon).trim();
+                    String hv = header.substring(colon + 1).trim();
+                    if (hk.equalsIgnoreCase("Content-Length")) contentLength = Integer.parseInt(hv);
+                    else if (hk.equalsIgnoreCase("Authorization")) authHeader = hv;
                 }
             }
 
+            if ("OPTIONS".equals(method)) {
+                writeHttp(out, 204, "No Content", "");
+                return;
+            }
             if ("GET".equals(method) && "/health".equals(path)) {
-                writeHttp(out, 200, "OK", "{\"ok\":true,\"mode\":\"main_screen\",\"version\":\"2.1.0\"}");
+                writeHttp(out, 200, "OK", "{\"ok\":true,\"mode\":\"main_screen\",\"version\":\"2.2.0\",\"auth\":" + (!authToken.isEmpty()) + "}");
+                return;
+            }
+            if (!authToken.isEmpty() && !isAuthorized(authHeader, query)) {
+                writeHttp(out, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
                 return;
             }
             if ("DELETE".equals(method) && "/mcp".equals(path)) {
@@ -463,10 +480,23 @@ public final class AndroidMcp {
         return new JSONObject().put("type", "text").put("text", text == null ? "" : text);
     }
 
+    private static boolean isAuthorized(String authHeader, String query) {
+        if (authHeader != null && authHeader.equals("Bearer " + authToken)) return true;
+        if (query != null && !query.isEmpty()) {
+            for (String kv : query.split("&")) {
+                if (kv.equals("token=" + authToken)) return true;
+            }
+        }
+        return false;
+    }
+
     private static void writeHttp(OutputStream out, int code, String reason, String body) throws Exception {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
                 + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
+                + "Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id\r\n"
+                + "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
                 + "Mcp-Session-Id: " + SESSION_ID + "\r\n"
                 + "Content-Length: " + bytes.length + "\r\n"
                 + "Connection: close\r\n\r\n";
