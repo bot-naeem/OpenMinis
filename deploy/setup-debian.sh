@@ -17,7 +17,7 @@ apt-get update
 apt-get install -y \
     ca-certificates curl wget git vim tmux htop procps \
     ripgrep jq python3 python3-venv python3-pip \
-    openssh-server sudo unzip xz-utils
+    openssh-server sudo unzip xz-utils nodejs npm
 
 # 1. Fix Android CONFIG_ANDROID_PARANOID_NETWORK so non-root user can access sockets
 groupadd -f -g 3003 aid_inet
@@ -45,8 +45,8 @@ AllowUsers agent
 EOF
 ssh-keygen -A
 
-# 4. Install OpenCode for 'agent' (native Linux ARM64 binary)
-su - agent -c 'curl -fsSL https://opencode.ai/install | bash'
+# 4. Install OpenCode globally via China npmmirror (reliable without proxy)
+npm install -g opencode-ai --registry=https://registry.npmmirror.com
 
 # 5. Unified .env for API keys (sourced automatically in .bashrc & opencode web)
 ENV_FILE="/home/agent/.config/opencode/.env"

@@ -18,14 +18,16 @@ is_mounted() {
 
 mount_chroot() {
     [ -d "$ROOTFS" ] || { echo "ERROR: rootfs not found at $ROOTFS"; exit 1; }
-    mkdir -p "$ROOTFS/dev" "$ROOTFS/dev/pts" "$ROOTFS/dev/shm" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/run/sshd" "$ROOTFS/etc"
+    mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/run/sshd" "$ROOTFS/etc"
 
     is_mounted "$ROOTFS/dev"     || mount --bind /dev "$ROOTFS/dev"
+    mkdir -p "$ROOTFS/dev/pts" "$ROOTFS/dev/shm"
     is_mounted "$ROOTFS/dev/pts" || mount -t devpts devpts "$ROOTFS/dev/pts" -o gid=5,mode=620
     is_mounted "$ROOTFS/dev/shm" || mount -t tmpfs tmpfs "$ROOTFS/dev/shm" -o mode=1777
     is_mounted "$ROOTFS/proc"    || mount -t proc proc "$ROOTFS/proc"
     is_mounted "$ROOTFS/sys"     || mount -t sysfs sysfs "$ROOTFS/sys"
 
+    rm -f "$ROOTFS/etc/resolv.conf"
     cat > "$ROOTFS/etc/resolv.conf" << 'EOF'
 nameserver 223.5.5.5
 nameserver 8.8.8.8
@@ -62,19 +64,23 @@ stop_mcp() {
 }
 
 start_debian_services() {
-    chroot "$ROOTFS" /bin/sh -c 'mkdir -p /run/sshd && (pgrep -x sshd >/dev/null || /usr/sbin/sshd)'
+    chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        /bin/sh -c 'mkdir -p /run/sshd && (pgrep -x sshd >/dev/null || /usr/sbin/sshd)'
     echo "[minis] Debian sshd running (port 2222)"
 
-    chroot "$ROOTFS" /bin/su - agent -c "
+    chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        /bin/su - agent -c "
         [ -f \"\$HOME/.config/opencode/.env\" ] && . \"\$HOME/.config/opencode/.env\"
         export PATH=\"\$HOME/.opencode/bin:\$PATH\"
+        PIDF=\"\$HOME/opencode-web.pid\"
         if command -v opencode >/dev/null 2>&1; then
-            if ! pgrep -f 'opencode web' >/dev/null 2>&1; then
+            if [ -f \"\$PIDF\" ] && kill -0 \"\$(cat \"\$PIDF\")\" 2>/dev/null; then
+                echo \"[minis] opencode web already running (pid \$(cat \"\$PIDF\"))\"
+            else
                 cd /workspace
                 nohup opencode web --hostname 0.0.0.0 --port $OPENCODE_PORT >\"\$HOME/opencode-web.log\" 2>&1 &
-                echo '[minis] opencode web started on port $OPENCODE_PORT'
-            else
-                echo '[minis] opencode web already running'
+                echo \$! > \"\$PIDF\"
+                echo \"[minis] opencode web started on port $OPENCODE_PORT (pid \$(cat \"\$PIDF\"))\"
             fi
         else
             echo '[minis] opencode not installed yet (run setup-debian.sh)'
@@ -83,7 +89,14 @@ start_debian_services() {
 }
 
 stop_debian_services() {
-    chroot "$ROOTFS" /bin/sh -c 'pkill -f "opencode web" 2>/dev/null || true; pkill -x sshd 2>/dev/null || true' 2>/dev/null || true
+    chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        /bin/sh -c '
+            if [ -f /home/agent/opencode-web.pid ]; then
+                kill "$(cat /home/agent/opencode-web.pid)" 2>/dev/null || true
+                rm -f /home/agent/opencode-web.pid
+            fi
+            pkill -x sshd 2>/dev/null || true
+        ' 2>/dev/null || true
 }
 
 show_status() {
@@ -94,7 +107,11 @@ show_status() {
         echo "STOPPED"
     fi
     echo "=== opencode web (:$OPENCODE_PORT) ==="
-    pgrep -a -f "opencode web" || echo "STOPPED"
+    if [ -f "$ROOTFS/home/agent/opencode-web.pid" ] && kill -0 "$(cat "$ROOTFS/home/agent/opencode-web.pid")" 2>/dev/null; then
+        echo "RUNNING pid=$(cat "$ROOTFS/home/agent/opencode-web.pid")"
+    else
+        echo "STOPPED"
+    fi
     echo "=== sshd (:2222) ==="
     pgrep -a sshd || echo "STOPPED"
     echo "=== chroot mounts ==="
