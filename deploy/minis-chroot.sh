@@ -66,6 +66,7 @@ start_debian_services() {
     echo "[minis] Debian sshd running (port 2222)"
 
     chroot "$ROOTFS" /bin/su - agent -c "
+        [ -f \"\$HOME/.config/opencode/.env\" ] && . \"\$HOME/.config/opencode/.env\"
         export PATH=\"\$HOME/.opencode/bin:\$PATH\"
         if command -v opencode >/dev/null 2>&1; then
             if ! pgrep -f 'opencode web' >/dev/null 2>&1; then

@@ -5,12 +5,19 @@
 
 set -euo pipefail
 
+# 0. Switch APT to Tsinghua TUNA mirror for fast downloads in China mainland
+cat > /etc/apt/sources.list << 'EOF'
+deb https://mirrors.tuna.tsinghua.edu.cn/debian/ trixie main contrib non-free non-free-firmware
+deb https://mirrors.tuna.tsinghua.edu.cn/debian/ trixie-updates main contrib non-free non-free-firmware
+deb https://mirrors.tuna.tsinghua.edu.cn/debian-security trixie-security main contrib non-free non-free-firmware
+EOF
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y \
     ca-certificates curl wget git vim tmux htop procps \
     ripgrep jq python3 python3-venv python3-pip \
-    openssh-server sudo unzip
+    openssh-server sudo unzip xz-utils
 
 # 1. Fix Android CONFIG_ANDROID_PARANOID_NETWORK so non-root user can access sockets
 groupadd -f -g 3003 aid_inet
@@ -41,7 +48,28 @@ ssh-keygen -A
 # 4. Install OpenCode for 'agent' (native Linux ARM64 binary)
 su - agent -c 'curl -fsSL https://opencode.ai/install | bash'
 
-# 5. Write starter opencode.json with Android Main-Screen MCP + custom OpenAI-compatible provider template
+# 5. Unified .env for API keys (sourced automatically in .bashrc & opencode web)
+ENV_FILE="/home/agent/.config/opencode/.env"
+if [ ! -f "$ENV_FILE" ]; then
+cat > "$ENV_FILE" << 'EOF'
+# Fill any API keys you use, then restart opencode web:
+export NVIDIA_API_KEY=""
+export DEEPSEEK_API_KEY=""
+export ZHIPU_API_KEY=""
+export MOONSHOT_API_KEY=""
+export OPENROUTER_API_KEY=""
+export CUSTOM_API_KEY=""
+EOF
+chmod 600 "$ENV_FILE"
+chown agent:agent "$ENV_FILE"
+fi
+
+grep -qs '.config/opencode/.env' /home/agent/.bashrc || \
+    echo '[ -f "$HOME/.config/opencode/.env" ] && . "$HOME/.config/opencode/.env"' >> /home/agent/.bashrc
+grep -qs '.opencode/bin' /home/agent/.bashrc || \
+    echo 'export PATH="$HOME/.opencode/bin:$PATH"' >> /home/agent/.bashrc
+
+# 6. Pre-wire 6 mainstream OpenAI-compatible providers + Android Main-Screen MCP
 CONFIG_FILE="/home/agent/.config/opencode/opencode.json"
 if [ ! -f "$CONFIG_FILE" ]; then
 cat > "$CONFIG_FILE" << 'EOF'
@@ -55,17 +83,73 @@ cat > "$CONFIG_FILE" << 'EOF'
     }
   },
   "provider": {
-    "custom": {
+    "nvidia": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "Custom OpenAI-Compatible",
+      "name": "NVIDIA NIM",
       "options": {
         "baseURL": "https://integrate.api.nvidia.com/v1",
+        "apiKey": "{env:NVIDIA_API_KEY}"
+      },
+      "models": {
+        "moonshotai/kimi-k2.5": { "name": "Kimi K2.5 (Vision)" },
+        "deepseek-ai/deepseek-r1": { "name": "DeepSeek R1" }
+      }
+    },
+    "deepseek": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "DeepSeek",
+      "options": {
+        "baseURL": "https://api.deepseek.com/v1",
+        "apiKey": "{env:DEEPSEEK_API_KEY}"
+      },
+      "models": {
+        "deepseek-reasoner": { "name": "DeepSeek Reasoner" },
+        "deepseek-chat": { "name": "DeepSeek Chat" }
+      }
+    },
+    "zhipu": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "智谱 GLM",
+      "options": {
+        "baseURL": "https://open.bigmodel.cn/api/paas/v4",
+        "apiKey": "{env:ZHIPU_API_KEY}"
+      },
+      "models": {
+        "glm-4.5": { "name": "GLM-4.5" },
+        "glm-4.5v": { "name": "GLM-4.5V (Vision)" }
+      }
+    },
+    "moonshot": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Kimi (Moonshot)",
+      "options": {
+        "baseURL": "https://api.moonshot.cn/v1",
+        "apiKey": "{env:MOONSHOT_API_KEY}"
+      },
+      "models": {
+        "kimi-k2.5": { "name": "Kimi K2.5" }
+      }
+    },
+    "openrouter": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "OpenRouter",
+      "options": {
+        "baseURL": "https://openrouter.ai/api/v1",
+        "apiKey": "{env:OPENROUTER_API_KEY}"
+      },
+      "models": {
+        "anthropic/claude-sonnet-4": { "name": "Claude Sonnet 4" }
+      }
+    },
+    "custom": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Custom / Local Proxy (e.g. free-claude-code)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8082/v1",
         "apiKey": "{env:CUSTOM_API_KEY}"
       },
       "models": {
-        "moonshotai/kimi-k2.5": {
-          "name": "Kimi K2.5"
-        }
+        "default": { "name": "Default Model" }
       }
     }
   }
@@ -74,7 +158,7 @@ EOF
 chown agent:agent "$CONFIG_FILE"
 fi
 
-# 6. Install AGENTS.md + _self-learn meta-skill and initialize skills Git repo
+# 7. Install AGENTS.md + _self-learn meta-skill and initialize skills Git repo
 [ -f /root/AGENTS.md ] && cp /root/AGENTS.md /home/agent/.config/opencode/AGENTS.md
 [ -f /root/self-learn-SKILL.md ] && cp /root/self-learn-SKILL.md /home/agent/.config/opencode/skills/_self-learn/SKILL.md
 chown -R agent:agent /home/agent/.config/opencode
@@ -89,15 +173,4 @@ su - agent -c '
   fi
 '
 
-echo ""
-echo "=========================================================="
-echo "Debian 13 + OpenCode setup complete!"
-echo "Next steps:"
-echo "  1. Add your PC/bot SSH public key to /home/agent/.ssh/authorized_keys"
-echo "  2. Edit /home/agent/.config/opencode/opencode.json (or set CUSTOM_API_KEY in /home/agent/.bashrc)"
-echo "  3. Start all services from Android root shell:"
-echo "       /data/local/minis/minis-chroot.sh start"
-echo "  4. Access from any machine on your Tailnet:"
-echo "       Web UI : http://<tailscale-ip>:4096"
-echo "       SSH    : ssh -p 2222 agent@<tailscale-ip>"
-echo "=========================================================="
+echo "=== Debian 13 + OpenCode + 6 Providers + Skills setup complete! ==="
