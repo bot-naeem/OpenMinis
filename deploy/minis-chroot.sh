@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Minis Headless Manager: Android Main-Screen MCP + Debian 13 chroot + sshd + free-claude-code
+# Minis Headless Manager: Android Main-Screen MCP + Debian 13 chroot + sshd + OpenCode Web
 # Install to: /data/local/minis/minis-chroot.sh (chmod +x)
 
 set -eu
@@ -10,7 +10,7 @@ MCP_JAR="$MINIS_DIR/android-mcp.jar"
 MCP_PORT="8765"
 MCP_PID="$MINIS_DIR/android-mcp.pid"
 MCP_LOG="$MINIS_DIR/android-mcp.log"
-FCC_PORT="8082"
+OPENCODE_PORT="4096"
 
 is_mounted() {
     grep -qs " $1 " /proc/mounts
@@ -70,15 +70,17 @@ start_debian_services() {
 
     chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         /bin/su - agent -c "
-        PIDF=\"\$HOME/fcc-server.pid\"
-        if [ -x \"\$HOME/free-claude-code/.venv/bin/fcc-server\" ]; then
+        [ -f \"\$HOME/.config/opencode/.env\" ] && . \"\$HOME/.config/opencode/.env\"
+        export PATH=\"\$HOME/.opencode/bin:\$PATH\"
+        PIDF=\"\$HOME/opencode-web.pid\"
+        if command -v opencode >/dev/null 2>&1; then
             if [ -f \"\$PIDF\" ] && kill -0 \"\$(cat \"\$PIDF\")\" 2>/dev/null; then
-                echo \"[minis] fcc-server already running (pid \$(cat \"\$PIDF\"))\"
+                echo \"[minis] opencode web already running (pid \$(cat \"\$PIDF\"))\"
             else
-                cd \"\$HOME/free-claude-code\"
-                nohup .venv/bin/fcc-server >\"\$HOME/fcc-server.log\" 2>&1 &
+                cd /workspace
+                nohup opencode web --hostname 0.0.0.0 --port $OPENCODE_PORT >\"\$HOME/opencode-web.log\" 2>&1 &
                 echo \$! > \"\$PIDF\"
-                echo \"[minis] fcc-server started on http://127.0.0.1:$FCC_PORT/admin (pid \$(cat \"\$PIDF\"))\"
+                echo \"[minis] opencode web started on port $OPENCODE_PORT (pid \$(cat \"\$PIDF\"))\"
             fi
         fi
     "
@@ -87,12 +89,10 @@ start_debian_services() {
 stop_debian_services() {
     chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         /bin/sh -c '
-            for pf in /home/agent/fcc-server.pid /home/agent/opencode-web.pid; do
-                if [ -f "$pf" ]; then
-                    kill "$(cat "$pf")" 2>/dev/null || true
-                    rm -f "$pf"
-                fi
-            done
+            if [ -f /home/agent/opencode-web.pid ]; then
+                kill "$(cat /home/agent/opencode-web.pid)" 2>/dev/null || true
+                rm -f /home/agent/opencode-web.pid
+            fi
             pkill -x sshd 2>/dev/null || true
         ' 2>/dev/null || true
 }
@@ -104,9 +104,9 @@ show_status() {
     else
         echo "STOPPED"
     fi
-    echo "=== fcc-server (:$FCC_PORT) ==="
-    if [ -f "$ROOTFS/home/agent/fcc-server.pid" ] && kill -0 "$(cat "$ROOTFS/home/agent/fcc-server.pid")" 2>/dev/null; then
-        echo "RUNNING pid=$(cat "$ROOTFS/home/agent/fcc-server.pid")"
+    echo "=== opencode web (:$OPENCODE_PORT) ==="
+    if [ -f "$ROOTFS/home/agent/opencode-web.pid" ] && kill -0 "$(cat "$ROOTFS/home/agent/opencode-web.pid")" 2>/dev/null; then
+        echo "RUNNING pid=$(cat "$ROOTFS/home/agent/opencode-web.pid")"
     else
         echo "STOPPED"
     fi
