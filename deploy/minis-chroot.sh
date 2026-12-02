@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Minis Headless Manager: Android Main-Screen MCP + Native Debian 13 ARM64 chroot
+# Minis Headless Manager: Android Main-Screen MCP + Debian 13 chroot + sshd + OpenCode Web
 # Install to: /data/local/minis/minis-chroot.sh (chmod +x)
 
 set -eu
@@ -10,6 +10,7 @@ MCP_JAR="$MINIS_DIR/android-mcp.jar"
 MCP_PORT="8765"
 MCP_PID="$MINIS_DIR/android-mcp.pid"
 MCP_LOG="$MINIS_DIR/android-mcp.log"
+OPENCODE_PORT="4096"
 
 is_mounted() {
     grep -qs " $1 " /proc/mounts
@@ -25,7 +26,6 @@ mount_chroot() {
     is_mounted "$ROOTFS/proc"    || mount -t proc proc "$ROOTFS/proc"
     is_mounted "$ROOTFS/sys"     || mount -t sysfs sysfs "$ROOTFS/sys"
 
-    # Android chroot DNS (no systemd-resolved)
     cat > "$ROOTFS/etc/resolv.conf" << 'EOF'
 nameserver 223.5.5.5
 nameserver 8.8.8.8
@@ -42,7 +42,7 @@ umount_chroot() {
 
 start_mcp() {
     if [ -f "$MCP_PID" ] && kill -0 "$(cat "$MCP_PID")" 2>/dev/null; then
-        echo "[minis] vd-mcp already running (pid $(cat "$MCP_PID"))"
+        echo "[minis] android-mcp already running (pid $(cat "$MCP_PID"))"
         return 0
     fi
     [ -f "$MCP_JAR" ] || { echo "ERROR: $MCP_JAR not found"; exit 1; }
@@ -61,26 +61,43 @@ stop_mcp() {
     echo "[minis] android-mcp stopped"
 }
 
-start_sshd() {
+start_debian_services() {
     chroot "$ROOTFS" /bin/sh -c 'mkdir -p /run/sshd && (pgrep -x sshd >/dev/null || /usr/sbin/sshd)'
     echo "[minis] Debian sshd running (port 2222)"
+
+    chroot "$ROOTFS" /bin/su - agent -c "
+        export PATH=\"\$HOME/.opencode/bin:\$PATH\"
+        if command -v opencode >/dev/null 2>&1; then
+            if ! pgrep -f 'opencode web' >/dev/null 2>&1; then
+                cd /workspace
+                nohup opencode web --hostname 0.0.0.0 --port $OPENCODE_PORT >\"\$HOME/opencode-web.log\" 2>&1 &
+                echo '[minis] opencode web started on port $OPENCODE_PORT'
+            else
+                echo '[minis] opencode web already running'
+            fi
+        else
+            echo '[minis] opencode not installed yet (run setup-debian.sh)'
+        fi
+    "
 }
 
-stop_sshd() {
-    chroot "$ROOTFS" /bin/sh -c 'pkill -x sshd 2>/dev/null || true' 2>/dev/null || true
+stop_debian_services() {
+    chroot "$ROOTFS" /bin/sh -c 'pkill -f "opencode web" 2>/dev/null || true; pkill -x sshd 2>/dev/null || true' 2>/dev/null || true
 }
 
 show_status() {
-    echo "=== vd-mcp ==="
+    echo "=== android-mcp (:$MCP_PORT) ==="
     if [ -f "$MCP_PID" ] && kill -0 "$(cat "$MCP_PID")" 2>/dev/null; then
-        echo "RUNNING pid=$(cat "$MCP_PID") port=$MCP_PORT"
+        echo "RUNNING pid=$(cat "$MCP_PID")"
     else
         echo "STOPPED"
     fi
+    echo "=== opencode web (:$OPENCODE_PORT) ==="
+    pgrep -a -f "opencode web" || echo "STOPPED"
+    echo "=== sshd (:2222) ==="
+    pgrep -a sshd || echo "STOPPED"
     echo "=== chroot mounts ==="
     grep "$ROOTFS" /proc/mounts || echo "(not mounted)"
-    echo "=== sshd ==="
-    pgrep -a sshd || echo "STOPPED"
     echo "=== memory ==="
     free -h 2>/dev/null || head -n 3 /proc/meminfo
 }
@@ -91,10 +108,10 @@ case "${1:-status}" in
     start)
         start_mcp
         mount_chroot
-        start_sshd
+        start_debian_services
         ;;
     stop)
-        stop_sshd
+        stop_debian_services
         stop_mcp
         umount_chroot
         ;;
@@ -104,7 +121,7 @@ case "${1:-status}" in
         if [ "$USER_ARG" = "root" ]; then
             exec chroot "$ROOTFS" /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM="${TERM:-xterm-256color}" /bin/bash -l
         else
-            exec chroot "$ROOTFS" /usr/bin/env -i HOME="/home/$USER_ARG" PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-xterm-256color}" /bin/su - "$USER_ARG"
+            exec chroot "$ROOTFS" /usr/bin/env -i HOME="/home/$USER_ARG" PATH="/home/$USER_ARG/.opencode/bin:/usr/local/bin:/usr/bin:/bin" TERM="${TERM:-xterm-256color}" /bin/su - "$USER_ARG"
         fi
         ;;
     status) show_status ;;

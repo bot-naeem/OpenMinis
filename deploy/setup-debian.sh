@@ -10,21 +10,21 @@ apt-get update
 apt-get install -y \
     ca-certificates curl wget git vim tmux htop procps \
     ripgrep jq python3 python3-venv python3-pip \
-    openssh-server sudo nodejs npm
+    openssh-server sudo unzip
 
 # 1. Fix Android CONFIG_ANDROID_PARANOID_NETWORK so non-root user can access sockets
 groupadd -f -g 3003 aid_inet
 groupadd -f -g 3004 aid_net_raw
 
-# 2. Create non-root 'agent' user (required for Claude Code --dangerously-skip-permissions)
+# 2. Create non-root 'agent' user
 if ! id -u agent >/dev/null 2>&1; then
     useradd -m -s /bin/bash -G aid_inet,aid_net_raw agent
 else
     usermod -aG aid_inet,aid_net_raw agent
 fi
 
-mkdir -p /home/agent/.ssh /workspace
-chown -R agent:agent /home/agent/.ssh /workspace
+mkdir -p /home/agent/.ssh /home/agent/.config/opencode /workspace
+chown -R agent:agent /home/agent/.ssh /home/agent/.config /workspace
 chmod 700 /home/agent/.ssh
 
 # 3. Configure SSH on port 2222 (key-only auth, agent user only)
@@ -38,24 +38,51 @@ AllowUsers agent
 EOF
 ssh-keygen -A
 
-# 4. Install Claude Code CLI
-npm install -g @anthropic-ai/claude-code
+# 4. Install OpenCode for 'agent' (native Linux ARM64 binary)
+su - agent -c 'curl -fsSL https://opencode.ai/install | bash'
 
-# 5. Register Android VirtualDisplay MCP server for 'agent'
-su - agent -c 'claude mcp add --transport http --scope user android http://127.0.0.1:8765/mcp' || true
+# 5. Write starter opencode.json with Android Main-Screen MCP + custom OpenAI-compatible provider template
+CONFIG_FILE="/home/agent/.config/opencode/opencode.json"
+if [ ! -f "$CONFIG_FILE" ]; then
+cat > "$CONFIG_FILE" << 'EOF'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "android": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8765/mcp",
+      "enabled": true
+    }
+  },
+  "provider": {
+    "custom": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Custom OpenAI-Compatible",
+      "options": {
+        "baseURL": "https://integrate.api.nvidia.com/v1",
+        "apiKey": "{env:CUSTOM_API_KEY}"
+      },
+      "models": {
+        "moonshotai/kimi-k2.5": {
+          "name": "Kimi K2.5"
+        }
+      }
+    }
+  }
+}
+EOF
+chown agent:agent "$CONFIG_FILE"
+fi
 
 echo ""
 echo "=========================================================="
-echo "Debian 13 + Claude Code setup complete!"
+echo "Debian 13 + OpenCode setup complete!"
 echo "Next steps:"
-echo "  1. Add your PC/bot SSH public key to:"
-echo "       /home/agent/.ssh/authorized_keys"
-echo "     and run: chmod 600 /home/agent/.ssh/authorized_keys && chown agent:agent /home/agent/.ssh/authorized_keys"
-echo "  2. Start services from Android root shell:"
+echo "  1. Add your PC/bot SSH public key to /home/agent/.ssh/authorized_keys"
+echo "  2. Edit /home/agent/.config/opencode/opencode.json (or set CUSTOM_API_KEY in /home/agent/.bashrc)"
+echo "  3. Start all services from Android root shell:"
 echo "       /data/local/minis/minis-chroot.sh start"
-echo "  3. Connect from your PC / bot via Tailscale:"
-echo "       ssh -p 2222 agent@<tailscale-ip>"
-echo "  4. Inside SSH, test Claude Code + Android MCP:"
-echo "       claude mcp list"
-echo "       claude -p '截一张虚拟屏截图并告诉我当前画面' --dangerously-skip-permissions"
+echo "  4. Access from any machine on your Tailnet:"
+echo "       Web UI : http://<tailscale-ip>:4096"
+echo "       SSH    : ssh -p 2222 agent@<tailscale-ip>"
 echo "=========================================================="
