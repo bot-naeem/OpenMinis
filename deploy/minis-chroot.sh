@@ -87,9 +87,9 @@ start_debian_services() {
                 echo \"[minis] opencode web already running (pid \$(cat \"\$PIDF\"))\"
             else
                 cd /workspace
-                nohup opencode web --hostname 0.0.0.0 --port $OPENCODE_PORT >\"\$HOME/opencode-web.log\" 2>&1 &
+                nohup opencode serve --hostname 0.0.0.0 --port $OPENCODE_PORT >\"\$HOME/opencode-web.log\" 2>&1 &
                 echo \$! > \"\$PIDF\"
-                echo \"[minis] opencode web started on port $OPENCODE_PORT (pid \$(cat \"\$PIDF\"))\"
+                echo \"[minis] opencode serve (v2) started on port $OPENCODE_PORT (pid \$(cat \"\$PIDF\"))\"
             fi
         fi
     "
