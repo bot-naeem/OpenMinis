@@ -23,7 +23,7 @@ else
     usermod -aG aid_inet,aid_net_raw agent
 fi
 
-mkdir -p /home/agent/.ssh /home/agent/.config/opencode /workspace
+mkdir -p /home/agent/.ssh /home/agent/.config/opencode/skills/_self-learn /workspace
 chown -R agent:agent /home/agent/.ssh /home/agent/.config /workspace
 chmod 700 /home/agent/.ssh
 
@@ -73,6 +73,21 @@ cat > "$CONFIG_FILE" << 'EOF'
 EOF
 chown agent:agent "$CONFIG_FILE"
 fi
+
+# 6. Install AGENTS.md + _self-learn meta-skill and initialize skills Git repo
+[ -f /root/AGENTS.md ] && cp /root/AGENTS.md /home/agent/.config/opencode/AGENTS.md
+[ -f /root/self-learn-SKILL.md ] && cp /root/self-learn-SKILL.md /home/agent/.config/opencode/skills/_self-learn/SKILL.md
+chown -R agent:agent /home/agent/.config/opencode
+
+su - agent -c '
+  cd ~/.config/opencode/skills
+  if [ ! -d .git ]; then
+    git init -q
+    git config user.name "Minis Agent"
+    git config user.email "agent@minis.local"
+    git add -A && git commit -q -m "init: _self-learn meta-skill"
+  fi
+'
 
 echo ""
 echo "=========================================================="

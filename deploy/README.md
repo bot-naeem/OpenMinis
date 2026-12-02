@@ -17,7 +17,7 @@ sudo tar -czf debian13-arm64.tar.gz -C ./debian-root .
 ### 2. 推送文件到手机
 ```bash
 adb shell "su -c 'mkdir -p /data/local/minis /data/local/linux/rootfs'"
-adb push android-mcp.jar deploy/minis-chroot.sh deploy/setup-debian.sh deploy/service.d-minis.sh /sdcard/Download/
+adb push android-mcp.jar deploy/minis-chroot.sh deploy/setup-debian.sh deploy/service.d-minis.sh deploy/AGENTS.md deploy/self-learn-SKILL.md /sdcard/Download/
 adb push debian13-arm64.tar.gz /sdcard/Download/
 
 adb shell "su -c '
@@ -27,7 +27,7 @@ adb shell "su -c '
   cp /sdcard/Download/service.d-minis.sh /data/adb/service.d/minis.sh
   chmod +x /data/adb/service.d/minis.sh
   tar -xzf /sdcard/Download/debian13-arm64.tar.gz -C /data/local/linux/rootfs
-  cp /sdcard/Download/setup-debian.sh /data/local/linux/rootfs/root/
+  cp /sdcard/Download/setup-debian.sh /sdcard/Download/AGENTS.md /sdcard/Download/self-learn-SKILL.md /data/local/linux/rootfs/root/
 '"
 ```
 
