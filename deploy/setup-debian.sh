@@ -23,15 +23,15 @@ apt-get install -y \
 groupadd -f -g 3003 aid_inet
 groupadd -f -g 3004 aid_net_raw
 
-# 2. Create non-root 'agent' user
+# 2. Create non-root 'agent' user (required for Claude Code --dangerously-skip-permissions)
 if ! id -u agent >/dev/null 2>&1; then
     useradd -m -s /bin/bash -G aid_inet,aid_net_raw agent
 else
     usermod -aG aid_inet,aid_net_raw agent
 fi
 
-mkdir -p /home/agent/.ssh /home/agent/.config/opencode/skills/_self-learn /workspace
-chown -R agent:agent /home/agent/.ssh /home/agent/.config /workspace
+mkdir -p /home/agent/.ssh /home/agent/.claude/skills/_self-learn /workspace
+chown -R agent:agent /home/agent/.ssh /home/agent/.claude /workspace
 chmod 700 /home/agent/.ssh
 
 # 3. Configure SSH on port 2222 (key-only auth, agent user only)
@@ -45,132 +45,50 @@ AllowUsers agent
 EOF
 ssh-keygen -A
 
-# 4. Install OpenCode globally via China npmmirror (reliable without proxy)
-npm install -g opencode-ai --registry=https://registry.npmmirror.com
+# 4. Install Claude Code CLI via China npmmirror
+npm install -g @anthropic-ai/claude-code --registry=https://registry.npmmirror.com
 
-# 5. Unified .env for API keys (sourced automatically in .bashrc & opencode web)
-ENV_FILE="/home/agent/.config/opencode/.env"
-if [ ! -f "$ENV_FILE" ]; then
-cat > "$ENV_FILE" << 'EOF'
-# Fill any API keys you use, then restart opencode web:
-export NVIDIA_API_KEY=""
-export DEEPSEEK_API_KEY=""
-export ZHIPU_API_KEY=""
-export MOONSHOT_API_KEY=""
-export OPENROUTER_API_KEY=""
-export CUSTOM_API_KEY=""
-EOF
-chmod 600 "$ENV_FILE"
-chown agent:agent "$ENV_FILE"
-fi
+# 5. Install uv + free-claude-code (:8082 local model proxy + Admin UI)
+pip3 install --break-system-packages -q uv -i https://pypi.tuna.tsinghua.edu.cn/simple
+su - agent -c '
+  if [ ! -d ~/free-claude-code ]; then
+    git clone --depth 1 https://github.com/Alishahryar1/free-claude-code.git ~/free-claude-code || \
+    git clone --depth 1 https://ghfast.top/https://github.com/Alishahryar1/free-claude-code.git ~/free-claude-code
+  fi
+  cd ~/free-claude-code
+  UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple uv sync
+'
 
-grep -qs '.config/opencode/.env' /home/agent/.bashrc || \
-    echo '[ -f "$HOME/.config/opencode/.env" ] && . "$HOME/.config/opencode/.env"' >> /home/agent/.bashrc
-grep -qs '.opencode/bin' /home/agent/.bashrc || \
-    echo 'export PATH="$HOME/.opencode/bin:$PATH"' >> /home/agent/.bashrc
+# 6. Install CLAUDE.md + _self-learn meta-skill + Git-backed skills repo + settings.json
+[ -f /root/AGENTS.md ] && sed 's|~/.config/opencode/skills|~/.claude/skills|g' /root/AGENTS.md > /home/agent/.claude/CLAUDE.md
+[ -f /root/self-learn-SKILL.md ] && sed 's|~/.config/opencode/skills|~/.claude/skills|g' /root/self-learn-SKILL.md > /home/agent/.claude/skills/_self-learn/SKILL.md
 
-# 6. Pre-wire 6 mainstream OpenAI-compatible providers + Android Main-Screen MCP
-CONFIG_FILE="/home/agent/.config/opencode/opencode.json"
-if [ ! -f "$CONFIG_FILE" ]; then
-cat > "$CONFIG_FILE" << 'EOF'
+cat > /home/agent/.claude/settings.json << 'EOF'
 {
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "android": {
-      "type": "remote",
-      "url": "http://127.0.0.1:8765/mcp",
-      "enabled": true
-    }
-  },
-  "provider": {
-    "nvidia": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "NVIDIA NIM",
-      "options": {
-        "baseURL": "https://integrate.api.nvidia.com/v1",
-        "apiKey": "{env:NVIDIA_API_KEY}"
-      },
-      "models": {
-        "moonshotai/kimi-k2.5": { "name": "Kimi K2.5 (Vision)" },
-        "deepseek-ai/deepseek-r1": { "name": "DeepSeek R1" }
-      }
-    },
-    "deepseek": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "DeepSeek",
-      "options": {
-        "baseURL": "https://api.deepseek.com/v1",
-        "apiKey": "{env:DEEPSEEK_API_KEY}"
-      },
-      "models": {
-        "deepseek-reasoner": { "name": "DeepSeek Reasoner" },
-        "deepseek-chat": { "name": "DeepSeek Chat" }
-      }
-    },
-    "zhipu": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "智谱 GLM",
-      "options": {
-        "baseURL": "https://open.bigmodel.cn/api/paas/v4",
-        "apiKey": "{env:ZHIPU_API_KEY}"
-      },
-      "models": {
-        "glm-4.5": { "name": "GLM-4.5" },
-        "glm-4.5v": { "name": "GLM-4.5V (Vision)" }
-      }
-    },
-    "moonshot": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Kimi (Moonshot)",
-      "options": {
-        "baseURL": "https://api.moonshot.cn/v1",
-        "apiKey": "{env:MOONSHOT_API_KEY}"
-      },
-      "models": {
-        "kimi-k2.5": { "name": "Kimi K2.5" }
-      }
-    },
-    "openrouter": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "OpenRouter",
-      "options": {
-        "baseURL": "https://openrouter.ai/api/v1",
-        "apiKey": "{env:OPENROUTER_API_KEY}"
-      },
-      "models": {
-        "anthropic/claude-sonnet-4": { "name": "Claude Sonnet 4" }
-      }
-    },
-    "custom": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Custom / Local Proxy (e.g. free-claude-code)",
-      "options": {
-        "baseURL": "http://127.0.0.1:8082/v1",
-        "apiKey": "{env:CUSTOM_API_KEY}"
-      },
-      "models": {
-        "default": { "name": "Default Model" }
-      }
-    }
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8082",
+    "ANTHROPIC_AUTH_TOKEN": "freecc",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   }
 }
 EOF
-chown agent:agent "$CONFIG_FILE"
-fi
-
-# 7. Install AGENTS.md + _self-learn meta-skill and initialize skills Git repo
-[ -f /root/AGENTS.md ] && cp /root/AGENTS.md /home/agent/.config/opencode/AGENTS.md
-[ -f /root/self-learn-SKILL.md ] && cp /root/self-learn-SKILL.md /home/agent/.config/opencode/skills/_self-learn/SKILL.md
-chown -R agent:agent /home/agent/.config/opencode
+chown -R agent:agent /home/agent/.claude
 
 su - agent -c '
-  cd ~/.config/opencode/skills
+  grep -qs "ANTHROPIC_BASE_URL" ~/.bashrc || cat >> ~/.bashrc << "BEOF"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8082"
+export ANTHROPIC_AUTH_TOKEN="freecc"
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+BEOF
+  cd ~/.claude/skills
   if [ ! -d .git ]; then
     git init -q
     git config user.name "Minis Agent"
     git config user.email "agent@minis.local"
     git add -A && git commit -q -m "init: _self-learn meta-skill"
   fi
+  claude mcp remove android -s user >/dev/null 2>&1 || true
+  claude mcp add --transport http --scope user android http://127.0.0.1:8765/mcp
 '
 
-echo "=== Debian 13 + OpenCode + 6 Providers + Skills setup complete! ==="
+echo "=== Debian 13 + Claude Code + free-claude-code (:8082) + Android MCP (:8765) ready! ==="
