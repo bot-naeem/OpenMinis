@@ -10,9 +10,9 @@ BUILD_DIR="$SCRIPT_DIR/build"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/classes"
 
-javac --release 17 -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" "$SCRIPT_DIR/com/minis/VdMcpServer.java"
-"$D8" --min-api 29 --lib "$ANDROID_JAR" --output "$BUILD_DIR/vd-mcp.jar" "$BUILD_DIR/classes/com/minis/"*.class
+javac --release 17 -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" "$SCRIPT_DIR/com/minis/AndroidMcp.java"
+"$D8" --min-api 29 --lib "$ANDROID_JAR" --output "$BUILD_DIR/android-mcp.jar" "$BUILD_DIR/classes/com/minis/"*.class
 
-cp "$BUILD_DIR/vd-mcp.jar" "$SCRIPT_DIR/../../vd-mcp.jar"
-ls -lh "$SCRIPT_DIR/../../vd-mcp.jar"
-stat -c '%s bytes' "$SCRIPT_DIR/../../vd-mcp.jar"
+cp "$BUILD_DIR/android-mcp.jar" "$SCRIPT_DIR/../../android-mcp.jar"
+ls -lh "$SCRIPT_DIR/../../android-mcp.jar"
+stat -c '%s bytes' "$SCRIPT_DIR/../../android-mcp.jar"

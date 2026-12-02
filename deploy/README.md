@@ -1,7 +1,7 @@
 # Minis Headless — 24/7 Android 13 AI Agent Server
 
-- **Android 侧**：仅 1 个 **11 KB** 无头 `vd-mcp.jar`（零依赖 Java 17 + Android SDK），通过标准 **MCP Streamable HTTP (`http://127.0.0.1:8765/mcp`)** 暴露：
-  - `android_screen`：720×1280 Root UID 1000 隐藏虚拟屏 + `ImageReader` JPEG 截屏 + 点击/滑动/输入（绝不弹回主屏、不触发自动旋转）。
+- **Android 侧**：仅 1 个 **8.3 KB** 无头 `android-mcp.jar`（零依赖 Java 17，无虚拟屏、无隐藏 API），通过标准 **MCP Streamable HTTP (`http://127.0.0.1:8765/mcp`)** 暴露：
+  - `android_screen`：直接操作主屏（自动最低亮度亮屏、解锁、`screencap -p` 压缩 JPEG 截屏、点击/滑动/输入，任务结束可调用 `sleep` 息屏，100% App 兼容）。
   - `android_shell`：宿主机 Root Shell（带高危命令拦截）。
 - **Linux 侧**：原生 **Debian 13 ARM64 `chroot`** + **Claude Code CLI** + **`sshd` (port 2222)**，通过现有 Android Tailscale IP 直连。
 
@@ -17,11 +17,11 @@ sudo tar -czf debian13-arm64.tar.gz -C ./debian-root .
 ### 2. 推送文件到手机
 ```bash
 adb shell "su -c 'mkdir -p /data/local/minis /data/local/linux/rootfs'"
-adb push vd-mcp.jar deploy/minis-chroot.sh deploy/setup-debian.sh deploy/service.d-minis.sh /sdcard/Download/
+adb push android-mcp.jar deploy/minis-chroot.sh deploy/setup-debian.sh deploy/service.d-minis.sh /sdcard/Download/
 adb push debian13-arm64.tar.gz /sdcard/Download/
 
 adb shell "su -c '
-  cp /sdcard/Download/vd-mcp.jar /data/local/minis/
+  cp /sdcard/Download/android-mcp.jar /data/local/minis/
   cp /sdcard/Download/minis-chroot.sh /data/local/minis/
   chmod +x /data/local/minis/minis-chroot.sh
   cp /sdcard/Download/service.d-minis.sh /data/adb/service.d/minis.sh

@@ -1,15 +1,15 @@
 #!/system/bin/sh
-# Minis Headless Manager: Android VirtualDisplay MCP + Native Debian 13 ARM64 chroot
+# Minis Headless Manager: Android Main-Screen MCP + Native Debian 13 ARM64 chroot
 # Install to: /data/local/minis/minis-chroot.sh (chmod +x)
 
 set -eu
 
 MINIS_DIR="/data/local/minis"
 ROOTFS="/data/local/linux/rootfs"
-MCP_JAR="$MINIS_DIR/vd-mcp.jar"
+MCP_JAR="$MINIS_DIR/android-mcp.jar"
 MCP_PORT="8765"
-MCP_PID="$MINIS_DIR/vd-mcp.pid"
-MCP_LOG="$MINIS_DIR/vd-mcp.log"
+MCP_PID="$MINIS_DIR/android-mcp.pid"
+MCP_LOG="$MINIS_DIR/android-mcp.log"
 
 is_mounted() {
     grep -qs " $1 " /proc/mounts
@@ -46,10 +46,10 @@ start_mcp() {
         return 0
     fi
     [ -f "$MCP_JAR" ] || { echo "ERROR: $MCP_JAR not found"; exit 1; }
-    nohup env CLASSPATH="$MCP_JAR" app_process /system/bin com.minis.VdMcpServer "$MCP_PORT" >"$MCP_LOG" 2>&1 &
+    nohup env CLASSPATH="$MCP_JAR" app_process /system/bin com.minis.AndroidMcp "$MCP_PORT" >"$MCP_LOG" 2>&1 &
     echo $! > "$MCP_PID"
     sleep 1
-    echo "[minis] vd-mcp started on http://127.0.0.1:$MCP_PORT/mcp (pid $(cat "$MCP_PID"))"
+    echo "[minis] android-mcp started on http://127.0.0.1:$MCP_PORT/mcp (pid $(cat "$MCP_PID"))"
 }
 
 stop_mcp() {
@@ -57,8 +57,8 @@ stop_mcp() {
         kill "$(cat "$MCP_PID")" 2>/dev/null || true
         rm -f "$MCP_PID"
     fi
-    pkill -f "com.minis.VdMcpServer" 2>/dev/null || true
-    echo "[minis] vd-mcp stopped"
+    pkill -f "com.minis.AndroidMcp" 2>/dev/null || true
+    echo "[minis] android-mcp stopped"
 }
 
 start_sshd() {
