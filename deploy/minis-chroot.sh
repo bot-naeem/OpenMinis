@@ -120,10 +120,26 @@ show_status() {
     free -h 2>/dev/null || head -n 3 /proc/meminfo
 }
 
+enable_24x7_awake() {
+    # Disable Android Doze, keep Wi-Fi always on, whitelist Tailscale, hold kernel wakelock
+    dumpsys deviceidle disable >/dev/null 2>&1 || true
+    dumpsys deviceidle whitelist +com.tailscale.ipn >/dev/null 2>&1 || true
+    cmd appops set com.tailscale.ipn RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+    cmd appops set com.tailscale.ipn RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+    settings put global wifi_sleep_policy 2 >/dev/null 2>&1 || true
+    echo minis_24x7 > /sys/power/wake_lock 2>/dev/null || true
+    echo "[minis] 24/7 anti-sleep enabled (Doze disabled + Wi-Fi always on + wakelock)"
+}
+
+disable_24x7_awake() {
+    echo minis_24x7 > /sys/power/wake_unlock 2>/dev/null || true
+}
+
 case "${1:-status}" in
     mount)  mount_chroot ;;
     umount) umount_chroot ;;
     start)
+        enable_24x7_awake
         start_mcp
         mount_chroot
         start_debian_services
@@ -132,6 +148,7 @@ case "${1:-status}" in
         stop_debian_services
         stop_mcp
         umount_chroot
+        disable_24x7_awake
         ;;
     enter)
         mount_chroot
